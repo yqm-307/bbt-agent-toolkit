@@ -27,6 +27,7 @@ DEFINITION_FILE = "pipeline.yaml"
 STATE_FILE = "state.json"
 STATE_VERSION = 2
 MAX_STEPS = 1000
+SCOPE_MODES = {"whole-repo", "files"}
 
 
 @dataclass
@@ -66,6 +67,38 @@ def identifier(value: object, field: str) -> str:
     if not isinstance(value, str) or not IDENTIFIER.fullmatch(value):
         raise ValueError(f"invalid {field}: {value!r}")
     return value
+
+
+def normalize_scope(mode: object, files: object) -> dict | None:
+    if mode is None:
+        if files:
+            raise ValueError("--file requires --scope files")
+        return None
+    if not isinstance(mode, str) or mode not in SCOPE_MODES:
+        raise ValueError(f"scope must be one of: {', '.join(sorted(SCOPE_MODES))}")
+    if not isinstance(files, list):
+        raise ValueError("scope files must be a list")
+    if mode == "whole-repo":
+        if files:
+            raise ValueError("--file cannot be used with --scope whole-repo")
+        return {"mode": mode, "files": []}
+    if not files:
+        raise ValueError("--scope files requires at least one --file")
+
+    normalized = []
+    for value in files:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("scope file must be a non-empty relative path")
+        path = Path(value)
+        if path.is_absolute() or ".." in path.parts:
+            raise ValueError(f"scope file must be relative and stay inside the repository: {value!r}")
+        normalized_path = path.as_posix()
+        if normalized_path in {"", "."}:
+            raise ValueError("scope file must name a file")
+        normalized.append(normalized_path)
+    if len(set(normalized)) != len(normalized):
+        raise ValueError("scope files must not contain duplicates")
+    return {"mode": mode, "files": normalized}
 
 
 def layout_path(*parts: str) -> Path:
@@ -203,6 +236,13 @@ def load_run(run_dir: Path, name: str) -> tuple[dict, Pipeline, str]:
     history = state.get("history")
     if not isinstance(text, str) or not isinstance(history, list):
         raise ValueError("invalid run state")
+    if "scope" in state:
+        scope = state["scope"]
+        if not isinstance(scope, dict) or set(scope) != {"mode", "files"}:
+            raise ValueError("invalid run scope")
+        normalized_scope = normalize_scope(scope["mode"], scope["files"])
+        if normalized_scope != scope:
+            raise ValueError("invalid run scope")
     pipeline = parse_definition(text)
     if pipeline.id != name:
         raise ValueError(f"run definition id {pipeline.id!r} does not match pipeline {name!r}")
@@ -245,6 +285,8 @@ def run_info(
         "revision": revision,
         "current": current_info,
     }
+    if "scope" in state:
+        result["scope"] = state["scope"]
     if history:
         result["history"] = state["history"]
     if graph:
@@ -304,6 +346,8 @@ def main() -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("validate", help="validate and print the YAML graph").add_argument("definition", type=Path)
     start = commands.add_parser("start", help="create a private run with a snapshot of the YAML")
+    start.add_argument("--scope", choices=sorted(SCOPE_MODES), help="limit the run to the whole repository or listed files")
+    start.add_argument("--file", action="append", dest="files", default=[], metavar="PATH", help="relative file in a files-scoped run; repeatable")
     status = commands.add_parser("status", help="show the current node and available events")
     status.add_argument("--history", action="store_true")
     status.add_argument("--graph", action="store_true")
@@ -333,9 +377,12 @@ def main() -> int:
                 pipeline = parse_definition(text)
                 if pipeline.id != name:
                     raise ValueError(f"definition id {pipeline.id!r} does not match pipeline {name!r}")
+                scope = normalize_scope(args.scope, args.files)
                 run_dir.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 run_dir.mkdir(mode=0o700)
                 state = {"version": STATE_VERSION, "definition": text, "history": []}
+                if scope is not None:
+                    state["scope"] = scope
                 save_run(run_dir, state)
                 result = run_info(state, pipeline, pipeline.initial)
             elif args.command == "status":

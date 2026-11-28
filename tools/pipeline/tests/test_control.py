@@ -220,6 +220,57 @@ class PipelineCliTest(unittest.TestCase):
     def pub_entries(self):
         return sorted(path.relative_to(self.pub).as_posix() for path in self.pub.rglob("*"))
 
+    def test_start_persists_whole_repo_and_file_scopes(self):
+        """启动时冻结全仓或指定文件范围，status 与 state.json 都能读回。"""
+        self.write_definition("prompt-admission", ADMISSION_YAML)
+
+        whole = self.ok_json(
+            "start", "prompt-admission", "whole-run", "--scope", "whole-repo"
+        )
+        self.assertEqual(whole["scope"], {"mode": "whole-repo", "files": []})
+
+        files = self.ok_json(
+            "start",
+            "prompt-admission",
+            "files-run",
+            "--scope",
+            "files",
+            "--file",
+            "bbt/coroutine/detail/Processer.cc",
+            "--file",
+            "bbt/coroutine/detail/Processer.hpp",
+        )
+        expected_scope = {
+            "mode": "files",
+            "files": [
+                "bbt/coroutine/detail/Processer.cc",
+                "bbt/coroutine/detail/Processer.hpp",
+            ],
+        }
+        self.assertEqual(files["scope"], expected_scope)
+        status = self.ok_json("status", "prompt-admission", "files-run")
+        self.assertEqual(status["scope"], expected_scope)
+        saved = json.loads((self.run_dir("prompt-admission", "files-run") / "state.json").read_text("utf-8"))
+        self.assertEqual(saved["scope"], expected_scope)
+
+    def test_rejects_invalid_scope_arguments_before_creating_run(self):
+        """范围模式、路径越界和重复文件在创建运行目录前被拒绝。"""
+        self.write_definition("prompt-admission", ADMISSION_YAML)
+        cases = [
+            (("--scope", "files"), "requires at least one --file"),
+            (("--scope", "whole-repo", "--file", "bbt/a.cc"), "cannot be used"),
+            (("--scope", "files", "--file", "../escape.cc"), "must be relative"),
+            (("--scope", "files", "--file", "bbt/a.cc", "--file", "bbt/a.cc"), "must not contain duplicates"),
+        ]
+        for index, (options, message) in enumerate(cases):
+            with self.subTest(options=options):
+                run = self.run_dir("prompt-admission", f"invalid-scope-{index}")
+                stderr = self.failed(
+                    "start", "prompt-admission", f"invalid-scope-{index}", *options
+                )
+                self.assertIn(message, stderr)
+                self.assertFalse(run.exists())
+
     def test_prompt_admission_round_trip_reaches_final_and_stops(self):
         """筛查→人审→回环→观察自环→人工批准→终点，结束后拒绝推进。"""
         run, started = self.start_admission(cwd=self.root)

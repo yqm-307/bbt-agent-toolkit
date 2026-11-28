@@ -2,7 +2,7 @@
 
 Pipeline 是可持久化的流程图：**YAML 定义节点与连线，`control.py` 按事件推进，JSON 文件保存一次运行的进度。** 脚本不执行节点里的工作；实际操作由人或 agent 在已有权限内完成，再提交结果。
 
-定义与运行使用扁平状态机。入口、事件和终点的设计参考 [Apache Commons SCXML](https://commons.apache.org/proper/commons-scxml/guide/scxml-documents.html) 和 [W3C SCXML](https://www.w3.org/TR/scxml/#BasicStateMachineNotation)。本仓使用下面的 YAML v1 格式，不支持 SCXML、调度、并行节点、条件表达式或自动执行。
+定义与运行使用扁平状态机。入口、事件和终点的设计参考 [Apache Commons SCXML](https://commons.apache.org/proper/commons-scxml/guide/scxml-documents.html) 和 [W3C SCXML](https://www.w3.org/TR/scxml/#BasicStateMachineNotation)。本仓使用下面的 YAML v1 格式，控制器只负责一次推进一条边，不负责调度子代理、并行节点、条件表达式或自动执行。需要并发时，由主会话在某个节点内编排 fan-out，等结果齐全后做 fan-in，再用一次事件推进状态机。
 
 ## 目录与产出
 
@@ -70,10 +70,21 @@ python3 tools/pipeline/control.py status prompt-admission "$RUN_ID" --history --
 # 在浏览器中打开 tools/pipeline/viewer.html
 ```
 
+支持范围的流程在启动时冻结范围。`whole-repo` 表示由盘点节点决定整个仓库的可处理范围，`files` 表示只处理重复声明的文件列表：
+
+```sh
+python3 tools/pipeline/control.py start comment-cleanup "$WHOLE_RUN_ID" --scope whole-repo
+python3 tools/pipeline/control.py start comment-cleanup "$FILES_RUN_ID" --scope files \
+  --file bbt/coroutine/detail/Processer.cc \
+  --file bbt/coroutine/detail/Processer.hpp
+```
+
+`files` 模式的路径必须是仓库内相对路径，`--file` 可以重复，范围会写入冻结的 `state.json`，并由 `status` 返回。控制器不检查目标仓库是否存在这些文件，盘点节点负责报告缺失、声明/实现配对和无法安全处理的范围。
+
 | 命令 | 行为 |
 | --- | --- |
 | `validate YAML` | 只读检查指定 YAML 并输出节点、事件与目标；也可检查未归档的草稿。 |
-| `start NAME RUN_ID` | 按名称找到唯一的流程定义，确认 `id` 与名称相同，创建新的私有运行目录并冻结 YAML 快照。 |
+| `start NAME RUN_ID [--scope MODE] [--file PATH]` | 按名称找到唯一的流程定义，确认 `id` 与名称相同，创建新的私有运行目录并冻结 YAML 快照和可选范围。`--file` 只用于 `--scope files`，可以重复。 |
 | `status NAME RUN_ID [--history] [--graph]` | 只读返回当前节点、可用事件、状态、修订号及定义 SHA‑256；`--history` 附事件历史，`--graph` 附完整节点和入口，供查看器使用。 |
 | `advance NAME RUN_ID --expect REVISION --event EVENT --evidence TEXT` | 在文件锁内校验修订号和事件，记录非空证据，原子写入一次转换。修订号从 0 开始，自环也会加 1。若报错或遇到修订冲突，先查看 `status`，不要盲重试。 |
 
@@ -99,7 +110,8 @@ python3 tools/pipeline/control.py status prompt-admission "$RUN_ID" --history --
 - **运行态只走脚本。** 不直接创建、读写、补丁修改或复制 `state.json` 来改变流程位置。每次推进只记录可定位的最小证据（例如产物路径、审阅记录编号、失败原因），不要记录真实凭据或原始私有材料。
 - `state.json` 由脚本管理，保存启动时的 YAML 快照及事件、证据和时间，当前节点从历史推导。状态更新用同目录原子替换；并行提交同一修订号最多接受一次。脚本入口和文件锁约束协作调用；两者不提供对同一系统账号的防篡改隔离，也不验证证据真假或人物身份。
 - YAML 是源码，可按普通代码变更维护。改完先 `validate`，再开新运行试走受影响的分支、回环和终点。已有运行仍使用启动时的定义。旧版 YAML 运行不自动迁移；停掉推进后，可将整个运行目录原样移到 `pri/<name>/runs/<run-id>/` 的空闲位置，再用 `status <name> <run-id>` 核对。XML 原型创建的运行仍须用旧脚本续跑，或新开 YAML 运行。不要编辑快照。
-- 当前支持一条流程中一次一步，由人或 agent 依据可观察结果选择事件。需要并行节点、表达式、调度或跨机共享状态时，先重新评估是否适合继续用这套文件机制。
+- 当前支持一条流程中一次一步，由人或 agent 依据可观察结果选择事件。这里的一次一步只约束状态推进，不限制节点内部的主会话编排。需要并行处理时，主会话负责按已冻结范围切片、fan-out 子代理、等待全部返回、fan-in 校验批次数量和写入范围，再提交一个汇合事件。子代理不得共享写入文件，主会话不得在结果未齐时推进汇合事件。
+- 并行批次必须有明确的汇合产物和退出条件。至少记录批次总数、已返回数、失败数、重复或冲突文件数、未覆盖项和下一步事件。无法汇合时进入 `blocked`，不要把已派发当成已完成。
 
 ## 验证
 
