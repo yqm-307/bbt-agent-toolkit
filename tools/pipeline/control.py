@@ -18,7 +18,7 @@ try:
 except ModuleNotFoundError as exc:
     if exc.name != "yaml":
         raise
-    sys.exit("pipeline: PyYAML is required; see pipeline/README.md")
+    sys.exit("pipeline: PyYAML is required; see tools/pipeline/README.md")
 
 
 IDENTIFIER = re.compile(r"[a-z][a-z0-9-]*")

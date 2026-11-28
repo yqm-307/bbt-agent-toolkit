@@ -283,7 +283,7 @@
           <button id="sampleData" class="button" type="button">载入示例</button>
         </div>
       </div>
-      <p class="load-note">生成命令：<code>python3 pipeline/control.py status &lt;name&gt; &lt;run-id&gt; --history --graph</code></p>
+      <p class="load-note">生成命令：<code>python3 tools/pipeline/control.py status &lt;name&gt; &lt;run-id&gt; --history --graph</code></p>
     </section>
 
     <main id="app" class="app" hidden>
@@ -669,7 +669,7 @@
       const node = currentNode();
       Object.keys(node.events).forEach((event) => {
         const row = document.createElement("div"); row.className = "command-box";
-        const code = document.createElement("code"); code.textContent = `python3 pipeline/control.py advance ${model.pipeline} ${model.runDir ? model.runDir.split(/[\\/]/).filter(Boolean).pop() : "<run-id>"} --expect ${model.history.length} --event ${event} --evidence '<填写证据>'`;
+        const code = document.createElement("code"); code.textContent = `python3 tools/pipeline/control.py advance ${model.pipeline} ${model.runDir ? model.runDir.split(/[\\/]/).filter(Boolean).pop() : "<run-id>"} --expect ${model.history.length} --event ${event} --evidence '<填写证据>'`;
         const button = document.createElement("button"); button.className = "button small"; button.type = "button"; button.textContent = `复制 ${event} 命令`;
         button.addEventListener("click", () => copyText(code.textContent, button));
         row.append(code, button); ui.nextAction.appendChild(row);

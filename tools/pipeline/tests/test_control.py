@@ -1,8 +1,8 @@
 """YAML Pipeline v1 的最小离线 CLI 行为回归。
 
-契约来源是 pipeline/README.md。每个用例把控制脚本复制到临时工具箱的
+契约来源是 tools/pipeline/README.md。每个用例把控制脚本复制到临时工具箱的
 pipeline/ 中，只通过真实进程验证 pub/pri 布局与运行命令，只使用合成证据，
-不读写仓库自己的 pipeline/pub 或 pipeline/pri。
+不读写仓库自己的 tools/pipeline/pub 或 tools/pipeline/pri。
 """
 
 import hashlib

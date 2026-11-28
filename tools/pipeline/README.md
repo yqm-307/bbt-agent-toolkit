@@ -8,7 +8,7 @@ Pipeline 是可持久化的流程图：**YAML 定义节点与连线，`control.p
 
 `<name>` 是流程名称，与定义里的 `id` 一致；`<run-id>` 由发起人指定，在同一流程内不得复用。这两个名称都用小写字母开头的小写字母、数字和连字符。
 
-| 路径（相对 `pipeline/`） | 放什么 |
+| 路径（相对 `tools/pipeline/`） | 放什么 |
 | --- | --- |
 | `pub/<name>/pipeline.yaml` | 可公开的流程定义。同目录的 `README.md` 可补充该流程的产出格式。 |
 | `pub/<name>/data/` | 可提交的公开样例、测试资料或经人工确认可公开的交付件。 |
@@ -55,19 +55,19 @@ steps:
 
 ## 操作
 
-需要 Linux（包括 WSL 的 Linux 文件系统）、工具箱中可写的 `pipeline/pri/`（不存在时由 `start` 创建），以及装有 [PyYAML](https://pypi.org/project/PyYAML/) 的 Python 3.10+。用 `python3 -c 'import yaml; print(yaml.__version__)'` 确认所选解释器能导入 PyYAML，版本范围见 [`requirements.txt`](requirements.txt)。缺依赖时，在有安装权限的 Python 虚拟环境中运行 `python3 -m pip install -r pipeline/requirements.txt`。装好后，运行流程不联网。以下命令从工具箱根执行，示例只用合成证据。需要查看历史和回放时，先生成只读查看数据：
+需要 Linux（包括 WSL 的 Linux 文件系统）、工具箱中可写的 `tools/pipeline/pri/`（不存在时由 `start` 创建），以及装有 [PyYAML](https://pypi.org/project/PyYAML/) 的 Python 3.10+。用 `python3 -c 'import yaml; print(yaml.__version__)'` 确认所选解释器能导入 PyYAML，版本范围见 [`requirements.txt`](requirements.txt)。缺依赖时，在有安装权限的 Python 虚拟环境中运行 `python3 -m pip install -r pipeline/requirements.txt`。装好后，运行流程不联网。以下命令从工具箱根执行，示例只用合成证据。需要查看历史和回放时，先生成只读查看数据：
 
 ```sh
-python3 pipeline/control.py validate pipeline/pub/prompt-admission/pipeline.yaml
+python3 tools/pipeline/control.py validate tools/pipeline/pub/prompt-admission/pipeline.yaml
 RUN_ID="demo-$(date -u +%Y%m%d%H%M%S)"
-python3 pipeline/control.py start prompt-admission "$RUN_ID"
-python3 pipeline/control.py status prompt-admission "$RUN_ID"
-python3 pipeline/control.py advance prompt-admission "$RUN_ID" --expect 0 --event prepared --evidence '合成演示：候选卡 DEMO-1 已准备'
-python3 pipeline/control.py advance prompt-admission "$RUN_ID" --expect 1 --event revise --evidence '合成演示：审阅要求补反例'
-mkdir -p pipeline/pri/prompt-admission/runs/"$RUN_ID"/cache
-python3 pipeline/control.py status prompt-admission "$RUN_ID" --history --graph \
-  > pipeline/pri/prompt-admission/runs/"$RUN_ID"/cache/view.json
-# 在浏览器中打开 pipeline/viewer.html
+python3 tools/pipeline/control.py start prompt-admission "$RUN_ID"
+python3 tools/pipeline/control.py status prompt-admission "$RUN_ID"
+python3 tools/pipeline/control.py advance prompt-admission "$RUN_ID" --expect 0 --event prepared --evidence '合成演示：候选卡 DEMO-1 已准备'
+python3 tools/pipeline/control.py advance prompt-admission "$RUN_ID" --expect 1 --event revise --evidence '合成演示：审阅要求补反例'
+mkdir -p tools/pipeline/pri/prompt-admission/runs/"$RUN_ID"/cache
+python3 tools/pipeline/control.py status prompt-admission "$RUN_ID" --history --graph \
+  > tools/pipeline/pri/prompt-admission/runs/"$RUN_ID"/cache/view.json
+# 在浏览器中打开 tools/pipeline/viewer.html
 ```
 
 | 命令 | 行为 |
@@ -77,7 +77,7 @@ python3 pipeline/control.py status prompt-admission "$RUN_ID" --history --graph 
 | `status NAME RUN_ID [--history] [--graph]` | 只读返回当前节点、可用事件、状态、修订号及定义 SHA‑256；`--history` 附事件历史，`--graph` 附完整节点和入口，供查看器使用。 |
 | `advance NAME RUN_ID --expect REVISION --event EVENT --evidence TEXT` | 在文件锁内校验修订号和事件，记录非空证据，原子写入一次转换。修订号从 0 开始，自环也会加 1。若报错或遇到修订冲突，先查看 `status`，不要盲重试。 |
 
-成功时 stdout 输出 JSON，退出码为 0；定义、状态或 I/O 错误写入 stderr，退出码为 1；参数解析错误为 2。三个运行命令都返回绝对路径 `run_dir`，以脚本所在的 `pipeline/` 为基准，与当前工作目录无关。受控定义和运行路径、`state.json` 不接受符号链接。等待中的运行仍为 `running`。只有 `status` 和 `validate` 是只读命令。
+成功时 stdout 输出 JSON，退出码为 0；定义、状态或 I/O 错误写入 stderr，退出码为 1；参数解析错误为 2。三个运行命令都返回绝对路径 `run_dir`，以脚本所在的 `tools/pipeline/` 为基准，与当前工作目录无关。受控定义和运行路径、`state.json` 不接受符号链接。等待中的运行仍为 `running`。只有 `status` 和 `validate` 是只读命令。
 
 ### 历史查看与回放
 
@@ -86,10 +86,10 @@ python3 pipeline/control.py status prompt-admission "$RUN_ID" --history --graph 
 查看器支持流程图、当前节点、事件时间线和逐步回放。回放只移动内存中的游标，不修改状态，也不会调用 `advance`。游标回到最新位置且运行仍为 `running` 时，页面可以复制一条带占位证据的 CLI 命令；实际推进仍须回到命令行并重新核对 `revision`。
 
 ```sh
-mkdir -p pipeline/pri/prompt-admission/runs/"$RUN_ID"/cache
-python3 pipeline/control.py status prompt-admission "$RUN_ID" --history --graph \
-  > pipeline/pri/prompt-admission/runs/"$RUN_ID"/cache/view.json
-# 在浏览器中打开 pipeline/viewer.html
+mkdir -p tools/pipeline/pri/prompt-admission/runs/"$RUN_ID"/cache
+python3 tools/pipeline/control.py status prompt-admission "$RUN_ID" --history --graph \
+  > tools/pipeline/pri/prompt-admission/runs/"$RUN_ID"/cache/view.json
+# 在浏览器中打开 tools/pipeline/viewer.html
 ```
 
 页面载入的数据只保存在当前页面内存中，关闭页面即丢弃。不要把 `view.json`、原始证据或运行目录复制到 `pub`。
