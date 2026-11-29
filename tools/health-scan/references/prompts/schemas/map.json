@@ -1,0 +1,88 @@
+{
+ "$id": "map.v4",
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "prompt_version",
+  "cluster_id",
+  "category",
+  "title",
+  "summary",
+  "event_refs",
+  "layer",
+  "deterministic",
+  "cost_note",
+  "confidence",
+  "reason"
+ ],
+ "properties": {
+  "prompt_version": {
+   "const": "map.v4"
+  },
+  "cluster_id": {
+   "type": "string"
+  },
+  "category": {
+   "enum": [
+    "automation",
+    "pitfall",
+    "external_solution",
+    "external_news",
+    "irrelevant",
+    "insufficient"
+   ]
+  },
+  "title": {
+   "type": "string",
+   "maxLength": 30
+  },
+  "summary": {
+   "type": "string",
+   "maxLength": 80
+  },
+  "event_refs": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "layer": {
+   "enum": [
+    "architecture",
+    "type",
+    "lint_ci",
+    "test",
+    "doc",
+    "script",
+    "cron",
+    "skill",
+    "none"
+   ]
+  },
+  "deterministic": {
+   "enum": [
+    "yes",
+    "partial",
+    "no"
+   ]
+  },
+  "cost_note": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "maxLength": 40
+  },
+  "confidence": {
+   "enum": [
+    "high",
+    "medium",
+    "low"
+   ]
+  },
+  "reason": {
+   "type": "string",
+   "maxLength": 60
+  }
+ }
+}

@@ -1,0 +1,104 @@
+{
+ "$id": "receipt.v1",
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "stage",
+  "status",
+  "counts",
+  "duration_s",
+  "artifacts"
+ ],
+ "properties": {
+  "stage": {
+   "enum": [
+    "collect",
+    "cluster",
+    "map",
+    "rank",
+    "verify",
+    "sample",
+   "render",
+    "deliver",
+    "retry"
+   ]
+  },
+  "status": {
+   "enum": [
+    "ok",
+    "partial",
+    "failed",
+    "blocked"
+   ]
+  },
+  "counts": {
+   "type": "object",
+   "properties": {
+    "in": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "out": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "failed": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "skipped": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "intercepted": {
+     "type": "integer",
+     "minimum": 0
+    }
+   },
+   "required": [
+    "in",
+    "out",
+    "failed"
+   ]
+  },
+  "sources": {
+   "type": "object",
+   "additionalProperties": {
+    "enum": [
+     "ok",
+     "failed",
+     "skipped"
+    ]
+   }
+  },
+  "model_calls": {
+   "type": "object",
+   "additionalProperties": {
+    "type": "integer"
+   }
+  },
+  "tokens": {
+   "type": "integer",
+   "minimum": 0
+  },
+  "duration_s": {
+   "type": "number"
+  },
+  "artifacts": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "failures_path": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "note": {
+   "type": "string",
+   "maxLength": 80
+  }
+ }
+}

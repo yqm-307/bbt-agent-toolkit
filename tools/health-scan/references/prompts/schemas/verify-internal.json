@@ -1,0 +1,22 @@
+{
+  "$id": "verify.v5",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["prompt_version", "verdict", "independent_refs", "layer", "later_change", "why_not_higher", "suggestion", "false_positive_risk", "reason", "identity", "issue_id", "scope", "cause", "change"],
+  "properties": {
+    "prompt_version": {"const": "verify.v5"},
+    "verdict": {"enum": ["confirmed", "rejected", "insufficient"]},
+    "independent_refs": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+    "layer": {"enum": ["architecture", "type", "lint_ci", "test", "doc", "script", "cron", "skill", "none"]},
+    "later_change": {"type": ["integer", "null"], "minimum": 1},
+    "why_not_higher": {"type": ["string", "null"], "maxLength": 60},
+    "suggestion": {"type": "string", "maxLength": 80},
+    "false_positive_risk": {"type": ["string", "null"], "maxLength": 60},
+    "reason": {"type": "string", "minLength": 1, "maxLength": 60},
+    "identity": {"enum": ["same", "new", "uncertain"]},
+    "issue_id": {"type": ["string", "null"]},
+    "scope": {"type": "string", "maxLength": 160},
+    "cause": {"type": "string", "maxLength": 160},
+    "change": {"enum": ["stable", "worsened"]}
+  }
+}

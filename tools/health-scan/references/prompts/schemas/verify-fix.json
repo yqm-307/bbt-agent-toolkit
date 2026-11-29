@@ -1,0 +1,10 @@
+{
+  "$id": "fix.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["covers", "reason"],
+  "properties": {
+    "covers": {"type": "boolean"},
+    "reason": {"type": "string", "minLength": 1, "maxLength": 120}
+  }
+}
