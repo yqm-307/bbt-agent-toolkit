@@ -1,0 +1,5 @@
+name: pipeline
+version: 0.1.0
+description: Observe and control toolkit pipelines through Hermes.
+provides_tools: [pipeline]
+provides_hooks: [post_tool_call, subagent_start, subagent_stop, post_api_request, on_session_finalize]

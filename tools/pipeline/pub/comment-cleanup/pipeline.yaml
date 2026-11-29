@@ -1,0 +1,103 @@
+version: 1
+id: comment-cleanup
+initial: inventory
+max_steps: 96
+
+steps:
+  inventory:
+    instruction: >-
+      读取启动时冻结的 scope。scope.mode=whole-repo 时盘点目标仓库的全部候选范围；scope.mode=files 时只把 scope.files 作为允许修改范围，
+      可以读取未选中的声明/实现配对来判断契约，但不能修改未选中文件。缺少 scope 时阻塞，不用聊天上下文补范围。
+      读取目标仓库的 AGENTS.md、项目注释规范、Doxyfile、.clang-format 和当前 git 状态。
+      盘点 C/C++ 头文件与实现文件，按声明/实现对、公共头、detail、第三方和生成物分组。
+      排除 third-party、生成目录、许可证文本、编译器指令、NOLINT 和工具必须保留的注释。
+      写 artifacts/inventory.yaml，记录 requested_scope、effective_scope、文件、配对关系、公共面、detail 面和排除项。
+      只完成盘点和范围冻结，不修改目标仓库。
+    events:
+      inventory-ready: classify
+      blocked: blocked
+
+  classify:
+    instruction: >-
+      按 README 中已确认的注释规则逐条分类：redundant、stage、why、contract、volatile-detail、rewrite、
+      duplicate-contract、structure-candidate。为每条保留或修改候选标注 source_of_truth：declaration、implementation、guide、
+      architecture 或 none。声明处与实现处表达同一事实时保留声明处作为真源，并将实现处标为 duplicate-contract。
+      删除候选必须说明删除后调用者仍可从哪里获得必要信息。保留候选必须说明它表达的原因、不变量、所有权、生命周期、线程边界或失败约束。
+      写 artifacts/comment-candidates.yaml。代码结构只记录候选，不在本节点修改。
+    events:
+      classified: structure-audit
+      needs-guidance: blocked
+
+  structure-audit:
+    instruction: >-
+      检查复杂 class 内嵌 struct/class、注释代替函数抽象、实现细节暴露在非 detail 公共路径、以及公共代码需要多个内部头才能使用的情况。
+      生成 artifacts/structure-candidates.yaml，逐项给出位置、观察依据、建议的 detail 文件路径和影响面。
+      复杂 class 的内部对象优先建议迁入 detail/<Module>Utils.hpp/.cc。函数拆分建议只描述责任边界，不自动改代码。
+      该节点允许记录 lint 候选，不能因注释整理改变结构、include 路径或公开 API。
+    events:
+      audited: dispatch
+      blocked: blocked
+
+  dispatch:
+    instruction: >-
+      依据 inventory 和候选卡，把 effective_scope 切成互不重叠、可并发的批次。每个批次只允许一个写入者，声明与实现必须按维护真源规则分配，
+      同一事实不能拆到两个写入批次。指定文件模式下，任何未列入 effective_scope 的文件都是只读输入。
+      将 scope、批次数量、批次 id、文件写入范围、只读输入、排除范围、候选卡和验证命令写入 artifacts/batches.yaml。
+      dispatch 只准备 fan-out，不在本节点修改目标仓库。每个执行者只改注释，不改代码 token、签名、控制流、字符串、include、目录或公共 API。
+    events:
+      dispatched: fan-out
+      blocked: blocked
+
+  fan-out:
+    instruction: >-
+      主会话读取 artifacts/batches.yaml，按批次一次性 fan-out 派发互不重叠的子代理。每个子代理收到完整的文件写入范围、只读输入、候选卡、排除范围和停止条件。
+      子代理只能修改自己的 write_scope，并在 artifacts/batches/<batch-id>.yaml 写入 changed_comments、deleted_comments、kept_comments、
+      structure_candidates、blocked_items 和 status。子代理不得修改共享文件、其他批次文件或 pipeline 状态。
+      首轮派发全部批次；修复轮只派发 fan-in 或 review 明确要求的批次。主会话记录派发轮次、子代理句柄、批次总数和允许的并发上限，
+      记录 children-launched 后进入 fan-in，不能把派发成功当成批次完成。
+    events:
+      children-launched: fan-in
+      blocked: blocked
+
+  fan-in:
+    instruction: >-
+      主会话等待本轮所有子代理返回，再做 fan-in。按 batches.yaml 逐批核对返回数、batch id、write_scope、实际 changed files、状态和 artifact 路径，
+      使用脚本去重并检查文件范围不重叠。汇总批次总数、已返回数、成功数、失败数、重复或冲突文件数、未覆盖项和下一步事件，
+      写 artifacts/fan-in/<round>.yaml。所有批次成功、范围一致且结果完整时提交 collected；存在可定向重派的失败或 review 修复项时提交 repair-needed；
+      结果缺失、写入越界或无法判断时提交 blocked。
+    events:
+      collected: verify
+      repair-needed: fan-out
+      blocked: blocked
+
+  verify:
+    instruction: >-
+      对 fan-in 汇合后的完整 diff 做统一检查。确认代码 token、函数签名、控制流、字符串、include、目录和公共 API 未变。
+      检查声明/实现重复契约是否收敛到一个 source of truth，检查修改后的注释是否紧贴正确代码，检查 Doxygen public comments、参数和返回说明没有被误删。
+      运行仓库规定的格式检查、文档链接检查和必要的 Doxygen 解析。将真实命令、退出码、输出路径和未覆盖项写入 artifacts/verification.md。
+      发现注释遗漏或表达问题时只列出受影响 batch id 并提交 repair-comments；发现结构候选时保留报告并继续，不在本流程内实施结构重构。
+    events:
+      clean: review
+      repair-comments: fan-out
+      blocked: blocked
+
+  review:
+    instruction: >-
+      由未参与任何 fan-out 批次修改的审查者阅读完整 diff、comment-candidates.yaml、structure-candidates.yaml、fan-in 产物和 verification.md。
+      审查重点是单一真源、公共契约保留、并发/所有权/生命周期原因未丢失、批次汇合没有漏项或越界、注释是否自然，以及修改范围是否只涉及注释。
+      审查结果写 artifacts/review.md。发现问题逐项指向路径和行号并标明受影响 batch id，区分必须修复与结构候选。
+    events:
+      approved: done
+      changes-requested: fan-out
+      blocked: blocked
+
+  done:
+    final: true
+    instruction: >-
+      注释整理完成。最终交付包含 comment-candidates.yaml、structure-candidates.yaml、每批次记录、fan-out/fan-in 汇总、verification.md 和 review.md。
+      结构候选只作为后续代码重构输入，不能把注释整理结果表述为已完成结构重构。
+
+  blocked:
+    final: true
+    instruction: >-
+      流程因范围、实现语义、权限、工具或人工决定阻塞。保留已完成批次和阻塞项，说明缺失信息、影响范围和恢复条件。
