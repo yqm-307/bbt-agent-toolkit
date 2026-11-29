@@ -8,6 +8,7 @@ state 里可用的钩子：
 - checks_rounds：[[[名字, 状态], ...], ...] 按调用次序逐轮弹出，末轮保持，模拟按名字跟踪的检查。
 - steal_base：pr checks 调用时把 PR 的 baseRefName 改成它，模拟等待期间被改投。
 - post_merge：pr merge 后逐条用 shell 执行的命令，模拟等待/合并期间外部对仓库的改动。
+- fail_fallback_list：无 --head 的 pr list（跨分支兜底查询）报网络错误退出，模拟兜底查询读失败。
 """
 
 import json
@@ -108,7 +109,10 @@ def main(argv):
     if argv[:2] == ["pr", "list"]:
         head, base, want = opt(argv, "--head"), opt(argv, "--base"), opt(argv, "--state") or "open"
         fields = (opt(argv, "--json") or "").split(",")
-        rows = [p for p in reversed(state["prs"]) if p["headRefName"] == head
+        if head is None and state.get("fail_fallback_list"):  # 模拟无 --head 的兜底查询读失败
+            print("error connecting to api.github.com", file=sys.stderr)
+            return 1
+        rows = [p for p in reversed(state["prs"]) if (head is None or p["headRefName"] == head)
                 and (base is None or p["baseRefName"] == base)
                 and (want == "all" or p["state"] == want.upper())]
         print(json.dumps([{k: p.get(k, False if k == "isCrossRepository" else None) for k in fields}
