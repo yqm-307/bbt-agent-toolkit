@@ -130,7 +130,7 @@ def seed_open_issue(title='历史：报告标题含占位符导致投递失败',
 
 
 class TestLaterChangeBoundary(unittest.TestCase):
-    """契约：later_change 只能是本轮待核实改动列表的 1 起始编号或 null（verify.v5.md 第 3 条）。"""
+    """契约：later_change 只能是本轮待核实改动列表的 1 起始编号或 null（verify-internal.md 第 3 条）。"""
 
     def test_classify_rejects_invalid_model_output(self):
         events = {r: {'ref': r, 'occurrence': hs.digest('sess-' + r), 'ts': T0} for r in ('ev-a', 'ev-b')}
@@ -171,7 +171,7 @@ class TestLaterChangeBoundary(unittest.TestCase):
     def test_history_fix_not_pending_change(self):
         """已在 history[].fix 里的修复不是待核实改动：v5 schema 只允许整数编号或 null，
         字符串形态的修复/提交 ID 无法表达；有效编号只能落到本轮 pending 列表内。"""
-        with open(os.path.join(hs.PROMPTS, 'schemas', 'verify.v5.json'), encoding='utf-8') as f:
+        with open(os.path.join(hs.PROMPTS, 'schemas', f'{hs.VERIFY_PROMPT}.json'), encoding='utf-8') as f:
             schema = json.load(f)
         output = make_output(['ev-a'], later_change='chg-fix-1')
         with self.assertRaises(jsonschema.ValidationError, msg='schema 必须拒绝字符串 later_change'):

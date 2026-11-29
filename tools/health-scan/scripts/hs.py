@@ -2,7 +2,7 @@
 """health-scan：每日「可自动化 / 可 lint」体检的脚本层（入口见 ../SKILL.md）。
 
 leader（Opus 会话）按顺序调用子命令，每个子命令在 stdout 最后输出一行阶段回执 JSON
-（schemas/receipt.v1.json）。所有数据源只读；文本在读取时脱敏（safe_text）。
+（schemas/receipt.json）。所有数据源只读；文本在读取时脱敏（safe_text）。
 
   hs.py collect [--days 7] [--run-dir DIR]
   hs.py cluster [--top 40]
@@ -45,10 +45,11 @@ CHAIN = [(model.strip(), key.strip()) for model, _, key in (
     value.partition('=') for value in os.environ.get('BBT_HEALTH_SCAN_MODELS', '').split(',') if value.strip())]
 CODE_ROOTS = [os.path.expanduser(path) for path in os.environ.get('BBT_HEALTH_SCAN_CODE_ROOTS', '').split(os.pathsep) if path]
 EXTERNAL_REPOS = ['anthropics/claude-code', 'NousResearch/hermes-agent']
-MAP_PROMPT = 'map.v4'
-VERIFY_PROMPT = 'verify.v5'
-EXTERNAL_VERIFY_PROMPT = 'verify.v3'
-GROUP_PROMPT = 'group.v2'
+MAP_PROMPT = 'map'
+VERIFY_PROMPT = 'verify-internal'
+EXTERNAL_VERIFY_PROMPT = 'verify-external'
+GROUP_PROMPT = 'group'
+FIX_PROMPT = 'verify-fix'
 LEFTOVER_BATCH = 50  # 100 条一批实测 3/8 批超时
 CONCURRENCY = 3
 CALL_TIMEOUT = 150
@@ -125,8 +126,7 @@ def receipt(stage, status, counts, artifacts, **extra):
     r = {'stage': stage, 'status': status, 'counts': counts,
          'duration_s': round(time.time() - T0, 1), 'artifacts': artifacts}
     r.update({k: v for k, v in extra.items() if v is not None})
-    with open(os.path.join(PROMPTS, 'schemas', 'receipt.v1.json'), encoding='utf-8') as f:
-        jsonschema.validate(r, json.load(f))
+    jsonschema.validate(r, read_prompt_schema('receipt'))
     print(json.dumps(r, ensure_ascii=False))
 
 
@@ -465,14 +465,18 @@ class NoModelRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def read_prompt_schema(name):
+    with open(os.path.join(PROMPTS, 'schemas', f'{name}.json'), encoding='utf-8') as f:
+        return json.load(f)
+
+
 def call_chain(prompt_name, payload, check):
     """按 fallback 链调用；check(out) 抛 ValueError 表示不合格。返回 (输出, 模型, 失败原因列表)。"""
     if not GATEWAY.startswith('https://') or not CHAIN or any(not model or not key for model, key in CHAIN):
         raise ValueError('请配置 HTTPS 模型网关及 MODEL=KEY_ENV 模型链')
     with open(os.path.join(PROMPTS, f'{prompt_name}.md'), encoding='utf-8') as f:
         system = f.read()
-    with open(os.path.join(PROMPTS, 'schemas', f'{prompt_name}.json'), encoding='utf-8') as f:
-        schema = json.load(f)
+    schema = read_prompt_schema(prompt_name)
     user = '<input>' + json.dumps(payload, ensure_ascii=False) + '</input>'
     errors = []
     opener = urllib.request.build_opener(NoModelRedirect())
@@ -802,7 +806,7 @@ def expand(ev):
 
 
 def get_rule_context():
-    paths = [('schemas', f'{VERIFY_PROMPT}.json'), (f'{VERIFY_PROMPT}.md',), ('fix.v1.md',)]
+    paths = [('schemas', f'{VERIFY_PROMPT}.json'), (f'{VERIFY_PROMPT}.md',), (f'{FIX_PROMPT}.md',)]
     revisions = [file_digest(os.path.join(PROMPTS, *parts)) for parts in paths]
     rules = None
     if rules_path := os.environ.get('BBT_HEALTH_SCAN_RULES_FILE'):
@@ -866,7 +870,7 @@ def verify_fix(candidate, change):
     if not patch or len(patch) > 12000 or safe_text(patch, 12000) is None:
         return None
     payload = dict(candidate, patch=patch)
-    out, _, _ = call_chain('fix.v1', payload, lambda _: None)
+    out, _, _ = call_chain(FIX_PROMPT, payload, lambda _: None)
     if not out or not out['covers'] or not safe_text(out['reason'], 120):
         return None
     # The branch proves current inclusion, not when it was pushed or activated.
@@ -1303,10 +1307,11 @@ def render(args):
     fails = sum(r['status'] != 'ok' for r in items + ver) + int(state.get('ledger_error', False))
     counts = {kind: sum(r['disposition'] == kind for r in conf) for kind in labels}
     warning = ' · 核实不完整' if state['incomplete'] else ''
+    prompt_versions = ' / '.join(read_prompt_schema(name)['$id'] for name in (MAP_PROMPT, VERIFY_PROMPT, GROUP_PROMPT))
     L = [f"# 健康体检 · {os.path.basename(d)} · 新增 {counts['new']} 条 / 回归 {counts['regression']} 条 / 影响扩大 {counts['worsened']} 条{warning}{{FLAGS}}", '',
          f"> 窗口 {meta['window_start']}–{meta['window_end']}｜会话 {meta['sessions']}｜"
          f"修复类提交 {meta['by_source'].get('git_fix_commits', 0)}｜簇 {len(items)}｜模型调用 {calls}｜失败 {fails}｜"
-         f"prompt {MAP_PROMPT} / {VERIFY_PROMPT} / {GROUP_PROMPT}", '', '## 结论', '{CONCLUSION}', '', '## 需要你看的（Top 5）',
+         f"prompt {prompt_versions}", '', '## 结论', '{CONCLUSION}', '', '## 需要你看的（Top 5）',
          '| # | 类别 | 一句话 | 独立事件数 | 建议层级 | 状态 |', '|---|---|---|---|---|---|']
     for r in conf[:5]:
         o = r.get('out') or {}
