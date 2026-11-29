@@ -515,6 +515,103 @@ class CloseoutCase(unittest.TestCase):
         self.assertNotIn(str(wt_gone), git(self.main, "worktree", "list"))
         self.assertTrue(any("prune" in a for a in rep["actions"]), rep["actions"])
 
+    # ---------- B6：改名推送 + squash 合入，按 head OID 兜底识别 ----------
+
+    def simulate_rename_squash_merge(self, target_base="main", cross_repo=False, head_name="bot/x"):
+        """改名推送 + squash 合入的完整现场，返回远端基线上的 squash 提交 SHA。
+
+        本地 feat/x 推成远端 bot/x（本地分支名查不到 PR）；在远端 target_base 上造一个内容相同
+        但 SHA 不同的 squash 提交，使 feat/x 的 head 不再是 origin/<target_base> 的祖先（否则
+        祖先判定命中，走不到 PR 查询）；注入 MERGED PR：headRefName=<head_name>、headRefOid
+        仍是本地 self.head、mergeCommit 为 None。GitHub 的 squash 合并确实会写 mergeCommit，
+        但识别不依赖它，None 顺带守住「不能靠 mergeCommit 取巧」。
+        """
+        git(self.main, "push", "-q", "origin", f"{self.head}:refs/heads/{head_name}")
+        if self.remote_ref(target_base) is None:
+            git(self.main, "push", "-q", "origin", f"origin/main:refs/heads/{target_base}")
+        other = self.tmp / "squasher"
+        git(self.tmp, "clone", "-q", str(self.remote), str(other))
+        git(other, "checkout", "-q", "-B", "squash-work", f"origin/{target_base}")
+        (other / "b.txt").write_text("b\n")  # 与 feat/x 相同的内容，但提交信息不同 → SHA 必不同
+        git(other, "add", "b.txt")
+        git(other, "commit", "-q", "-m", "feat: add b (#1)")
+        squash_sha = git(other, "rev-parse", "HEAD")
+        git(other, "push", "-q", "origin", f"squash-work:refs/heads/{target_base}")
+        self.assertNotEqual(squash_sha, self.head, "夹具前提：squash 提交与原提交 SHA 必须不同")
+        pr = {"number": 1, "url": "https://example.invalid/pull/1", "state": "MERGED",
+              "headRefName": head_name, "headRefOid": self.head, "baseRefName": target_base,
+              "isDraft": False, "mergeStateStatus": "CLEAN", "mergeCommit": None}
+        if cross_repo:
+            pr["isCrossRepository"] = True
+        self.gh_state(prs=[pr])
+        return squash_sha
+
+    def census_items(self, *extra):
+        proc = self.cli("census", "--json", *extra, str(self.main), cwd=self.tmp)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return {i["branch"]: i["state"] for i in json.loads(proc.stdout)[0]["items"]}
+
+    def fallback_list_calls(self):
+        return [c for c in json.loads(self.state.read_text())["calls"]
+                if c[:2] == ["pr", "list"] and "--head" not in c]
+
+    def test_B6_rename_push_squash_merged_census_reports_cleanable(self):
+        """B6-1：改名推送 + squash 合入 main → census 报 worktree「已合并且干净，可清理」、
+        停在同一 head 的独立本地分支报「已合并，可删除」。能抓住：只按本地分支名查 PR 的实现。"""
+        self.simulate_rename_squash_merge()
+        git(self.main, "branch", "side", self.head)
+        items = self.census_items()
+        self.assertEqual(items["feat/x"], "已合并且干净，可清理")
+        self.assertEqual(items["side"], "已合并，可删除")
+
+    def test_B6_clean_apply_removes_rename_push_squash_merged(self):
+        """B6-2：同场景端到端：clean --apply 真正删除 worktree 与本地分支（JSON actions + git 回读）。
+        能抓住：census 判对但清理链路仍漏掉的回归。"""
+        self.simulate_rename_squash_merge()
+        proc = self.clean("--apply")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rep = json.loads(proc.stdout)[0]
+        self.assertTrue(any("已删除 worktree" in a for a in rep["actions"]), rep["actions"])
+        self.assertTrue(any("已删除本地分支 feat/x" in a for a in rep["actions"]), rep["actions"])
+        self.assertFalse(self.wt.exists())
+        self.assertFalse(self.branch_exists("feat/x"))
+
+    def test_B6_rename_push_squash_merged_into_other_base_stays_unmerged(self):
+        """B6-3：改名推送且 OID 匹配，但 PR 合入的是 release（其他基线）→ 仍判未合并/进行中。
+        能抓住：兜底只按 headRefOid 匹配、不回查 baseRefName 的实现。"""
+        self.simulate_rename_squash_merge(target_base="release")
+        git(self.main, "branch", "side", self.head)
+        items = self.census_items()
+        self.assertIn("进行中", items["feat/x"])
+        self.assertEqual(items["side"], "未合并")
+
+    def test_B6_cross_repository_pr_not_counted(self):
+        """B6-4：isCrossRepository=True 的 PR 即使 headRefOid 与 base 都匹配也不得计入。
+        能抓住：兜底丢掉跨仓排除的实现（他人 fork 的同名分支撞 SHA 会误判已合并）。"""
+        self.simulate_rename_squash_merge(cross_repo=True)
+        git(self.main, "branch", "side", self.head)
+        items = self.census_items()
+        self.assertIn("进行中", items["feat/x"])
+        self.assertEqual(items["side"], "未合并")
+
+    def test_B6_fallback_query_failure_reports_unmerged_without_crash(self):
+        """B6-5：按名查不到后兜底查询本身失败 → 按未合并报，census 退出码 0 不崩。
+        断言兜底查询确实发出且失败，防止通过没走到兜底而假绿。"""
+        self.simulate_rename_squash_merge()
+        self.gh_state(fail_fallback_list=True)
+        items = self.census_items()
+        self.assertIn("进行中", items["feat/x"])
+        self.assertTrue(self.fallback_list_calls(), "兜底查询没有发出，用例前提不成立")
+
+    def test_B6_no_gh_ignores_rename_push_pr_record(self):
+        """B6-6：--no-gh 时即使有匹配的改名 PR 记录也判未合并。
+        能抓住：--no-gh 只关按名查询、仍走兜底的实现。"""
+        self.simulate_rename_squash_merge()
+        git(self.main, "branch", "side", self.head)
+        items = self.census_items("--no-gh")
+        self.assertIn("进行中", items["feat/x"])
+        self.assertEqual(items["side"], "未合并")
+
 
 class CensusRootsCase(unittest.TestCase):
     """census --roots 的行为契约：发现规则（.git 是目录才算主仓、找到即停、符号链接不跟随、

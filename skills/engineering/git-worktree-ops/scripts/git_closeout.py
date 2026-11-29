@@ -114,16 +114,25 @@ def dirty_count(path: Path) -> int:
 
 
 def merged_into(repo: Path, rev: str, base: str, branch: str | None, use_gh: bool) -> bool:
-    """rev 是否已进入基线：祖先关系直接判定；squash 合并只能靠指向同一基线的 PR 记录（需要 gh）。"""
+    """rev 是否已进入基线：祖先关系直接判定；squash 合并只能靠指向同一基线的 PR 记录（需要 gh）。
+    先按本地分支名查；查不到再按 head SHA 在近期已合并 PR 里兜底匹配，覆盖改名推送
+    （本地 feat/x 推成 bot/x）时按名字永远查不到 PR 的情况。"""
     if run(["git", "merge-base", "--is-ancestor", rev, f"origin/{base}"], repo, check=False).returncode == 0:
         return True
-    if not (use_gh and branch):
+    if not use_gh:
         return False
     try:
-        prs = list_prs(repo, branch, base, "merged", "headRefOid")
+        if branch and any(pr["headRefOid"] == rev
+                          for pr in list_prs(repo, branch, base, "merged", "headRefOid")):
+            return True
+        # ponytail: 兜底只扫最近 200 条已合并 PR，更早的改名推送 squash 合并仍会漏判；
+        # 需要全覆盖时改用 gh api 分页拉取。
+        prs = gh_json(repo, "pr", "list", "--base", base, "--state", "merged", "--limit", "200",
+                      "--json", "headRefOid,baseRefName,isCrossRepository")
     except Stop:
         return False  # gh 读不到时按未合并报，宁可漏报可清理
-    return any(pr["headRefOid"] == rev for pr in prs)
+    return any(pr["headRefOid"] == rev and pr["baseRefName"] == base and not pr["isCrossRepository"]
+               for pr in prs)
 
 
 # ---------- census ----------
