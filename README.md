@@ -44,7 +44,7 @@ bbt-agent-toolkit/
 - `decision-matrix`：`scripts/check_fixtures.py` 未运行。
 - `git-worktree-ops`：无可执行入口；`.gitignore` 尾斜杠与同分支多 worktree 两条行为断言在临时仓中实测，未执行 push 与 `gh pr create`。
 - `mwc-prompt-clean`：用户入口，快速问题按三条标准处理，规则冲突、多文件审计和行为症状进入 `references/deep-audit.md` 深度方法（原 `prompt-denoise`，已并入）。深度模式 `tests/` 离线单元测试 11 项通过（Python 3.14.9、3.11）；`scripts/extract_inventory.py` 在两份真实提示词上实跑（一份 241 句；一份带 `--follow` 共 10 个文件、2162 句，触发清单过大提示）。完整流程在 Hermes 中对一份 241 句的角色提示词实跑一次：三路子代理并行产出 39 条发现，`--verify` 查出 1 条编号错误，合并为 26 处建议；未做改前改后的行为对比。未在 macOS、Windows 或 Python 3.10、3.12、3.13 上实测。
-- [Pipeline](tools/pipeline/README.md)：用 YAML 描述可回环的流程，用脚本推进文件状态；提示词规则准入是其中一条流程，`tools/pipeline/viewer.html` 提供历史查看与只读回放。agent 操作入口见 [pipeline-operations](skills/workflow/pipeline-operations/SKILL.md)。
+- [Pipeline](tools/pipeline/README.md)：用 YAML 描述可回环的流程，用脚本推进，运行状态与事件存 SQLite、读时派生；提示词规则准入是其中一条流程，`tools/pipeline/viewer.html` 提供历史查看与只读回放。agent 操作入口见 [pipeline-operations](skills/workflow/pipeline-operations/SKILL.md)。
 - `mwc-chat-end`：`scripts/session_archive.py self-test` 实跑通过（Python 3.14.9）；WebApp 侧 `check` 在真实会话上运行，`hermes sessions archive` 的 `--include-open` 归档在一次性会话上实测并读回，当前会话做过归档→读回→恢复往返；压缩轮换后的回退路径与 WebUI 分支只有自检覆盖，真实 WebUI `check` / `archive` 未运行。
 - `mwc-bad-case`：`tests/test_bad_case_db.py` 实跑通过（3 项）；覆盖 SQLite 记录、查询、更新事件、软删除、恢复、过滤（含列表默认只显示待处理/处理中）和非法输入。未在真实 Hermes session 上验证压缩历史恢复、跨宿主触发或可视化前端。
 - `mwc-loop-design`：`tests/test_check_loop.py` 在仓库内及独立目录实跑通过（各 11 项）；检查不可执行的 Loop DSL 语法、节点/边引用、可达性、并发 join 和每个环的退出/阻塞条件，覆盖空输入拒绝及局部子环漏检回归。未验证真实 DAG/OMH 适配器、模型生成质量与多宿主触发。
@@ -52,6 +52,7 @@ bbt-agent-toolkit/
 - [mm-disclosure 插件](plugins/hermes-agent/mm-disclosure/README.md)：离线单元测试 15 项通过；`hermes plugins doctor --ci` 通过（0.3.0，3 个 hook）。未验证宿主实际加载与新会话首轮注入，未对真实 Hindsight 服务端做端到端测试。
 - [custom-prompt-inject 插件](plugins/hermes-agent/custom-prompt-inject/README.md)：按 JSON 条件把自定义提示词注入 system prompt 或 user context；本地离线测试结果以组件 README 为准，未验证宿主实际加载与 WebUI/CLI/gateway 端到端送达。
 - [omh-dag-boundary 插件](plugins/hermes-agent/omh-dag-boundary/README.md)：离线单元测试 13 项通过。未验证宿主 `pre_tool_call` 改写行为、真实 OMH 派发链路与宿主版本兼容性。
+- [pipeline 插件](plugins/hermes-agent/pipeline/README.md)：`pipeline` 工具、只记录的观测 hook 与 WebApp 只读看板；离线测试 66 项通过，已在一台 WSL 上的真实 Hermes 启用并记下 hook 事件。未验证看板在 WebApp 中的实际渲染与子代理派发的真实生命周期。
 - 工具验证入口见 [prompt-health](tools/prompt-health/README.md)。
 - [agents](agents/README.md)：architect、engineer、qa、reviewer 四个协作身份及其与 DAG 节点的对应；各身份目录自包含（只引用本目录 references/、resources/），只放角色方法；只做了 frontmatter、链接闭环与个人路径检索，身份在宿主中的实际行为未实测。
 - [standards](standards/README.md)：通用原则、代码品位、命名、所有权与并发、文档，及 C++/Python/Go 的写法与格式；`standards/cpp/examples/check_examples.py` 实跑通过（3 个 C++17 示例，退出码 0）；其余为文档，只做了相对链接与项目专名检索。

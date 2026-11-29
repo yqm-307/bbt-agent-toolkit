@@ -7,8 +7,9 @@ __init__.py 以独立模块名加载，register 到捕获注册的假 ctx。全�
 
 运行：仓库根目录执行
   /usr/bin/python3 -m unittest discover -s plugins/hermes-agent/pipeline/tests -v
-依赖：/usr/bin/python3 需带 PyYAML（核心库解析定义）；API 用例另需
-fastapi 与 starlette TestClient（httpx）。预期一律来自 DESIGN.md 契约，
+依赖：解释器需带 PyYAML（夹具用 start 建运行）；API 用例另需
+fastapi 与 starlette TestClient（httpx）。系统 Python 缺 fastapi 时，可改用
+Hermes 的 venv 解释器，并只把 PyYAML 一个包加进 PYTHONPATH。预期一律来自 DESIGN.md 契约，
 不从实现倒推。
 """
 

@@ -19,7 +19,7 @@ router = APIRouter()
 
 def read_runtime(method, *args, **kwargs):
     if runtime is None:
-        raise HTTPException(503, "Pipeline runtime unavailable; check BBT_PIPELINE_HOME and PyYAML")
+        raise HTTPException(503, "Pipeline runtime unavailable; check BBT_PIPELINE_HOME")
     try:
         return getattr(runtime, method)(*args, **kwargs)
     except runtime.RunNotFoundError as exc:
