@@ -1,0 +1,86 @@
+{
+ "$id": "verify.v3",
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "prompt_version",
+  "item_id",
+  "verdict",
+  "independent_refs",
+  "layer",
+  "covered_by",
+  "why_not_higher",
+  "suggestion",
+  "false_positive_risk",
+  "attach_to",
+  "reason"
+ ],
+ "properties": {
+  "prompt_version": {
+   "const": "verify.v3"
+  },
+  "item_id": {
+   "type": "string"
+  },
+  "verdict": {
+   "enum": [
+    "confirmed",
+    "rejected",
+    "insufficient"
+   ]
+  },
+  "independent_refs": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "layer": {
+   "enum": [
+    "architecture",
+    "type",
+    "lint_ci",
+    "test",
+    "doc",
+    "script",
+    "cron",
+    "skill",
+    "none"
+   ]
+  },
+  "covered_by": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "why_not_higher": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "maxLength": 60
+  },
+  "suggestion": {
+   "type": "string",
+   "maxLength": 80
+  },
+  "false_positive_risk": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "maxLength": 60
+  },
+  "attach_to": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "reason": {
+   "type": "string",
+   "maxLength": 60
+  }
+ }
+}

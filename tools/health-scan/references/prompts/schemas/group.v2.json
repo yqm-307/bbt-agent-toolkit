@@ -1,0 +1,21 @@
+{
+ "$id": "group.v2",
+ "type": "object",
+ "additionalProperties": false,
+ "required": ["prompt_version", "groups"],
+ "properties": {
+  "prompt_version": {"const": "group.v2"},
+  "groups": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["label", "ids"],
+    "properties": {
+     "label": {"type": "string", "maxLength": 20},
+     "ids": {"type": "array", "items": {"type": "string"}, "minItems": 2}
+    }
+   }
+  }
+ }
+}
