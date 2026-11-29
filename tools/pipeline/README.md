@@ -1,6 +1,6 @@
 # Pipeline 规范
 
-Pipeline 是可持久化的流程图：**YAML 定义节点与连线，`control.py` 按事件推进，JSON 文件保存一次运行的进度。** 脚本不执行节点里的工作；实际操作由人或 agent 在已有权限内完成，再提交结果。
+Pipeline 是可持久化的流程图：**YAML 定义节点与连线，`control.py` 按事件推进，SQLite 记录运行和事件，读取时派生进度。** 脚本不执行节点里的工作；实际操作由人或 agent 在已有权限内完成，再提交结果。
 
 定义与运行使用扁平状态机。入口、事件和终点的设计参考 [Apache Commons SCXML](https://commons.apache.org/proper/commons-scxml/guide/scxml-documents.html) 和 [W3C SCXML](https://www.w3.org/TR/scxml/#BasicStateMachineNotation)。本仓使用下面的 YAML v1 格式，控制器只负责一次推进一条边，不负责调度子代理、并行节点、条件表达式或自动执行。需要并发时，由主会话在某个节点内编排 fan-out，等结果齐全后做 fan-in，再用一次事件推进状态机。
 
@@ -14,11 +14,11 @@ Pipeline 是可持久化的流程图：**YAML 定义节点与连线，`control.p
 | `pub/<name>/data/` | 可提交的公开样例、测试资料或经人工确认可公开的交付件。 |
 | `pri/<name>/pipeline.yaml` | 可选的私有流程定义。同名定义只能在 `pub`、`pri` 中择一；不会自动覆盖。 |
 | `pri/<name>/data/` | 跨次复用的本地输入和数据。 |
-| `pri/<name>/runs/<run-id>/state.json` | 每次运行的进度和事件证据，由控制脚本独占管理。 |
+| `pri/<name>/runs/<run-id>/` | `start` 创建的私有运行目录；旧版 `state.json` 仅作为导入源。 |
 | `pri/<name>/runs/<run-id>/artifacts/` | 本次运行要保留的候选卡、报告等。由节点执行者按该流程的约定写入。 |
 | `pri/<name>/runs/<run-id>/cache/` | 本次运行可重建的缓存与中间文件，不作为唯一证据来源。 |
 
-运行即使使用公开定义，也始终写入 `pri`，脚本不会往 `pub` 写任何文件。`pri/` 整体由 Git 忽略；它不是凭据存储，也不是访问控制。流程执行者按需建数据和产出子目录，不在仓库其他位置落一套运行文件。证据用简短描述和相对路径（从 `run_dir` 起算），不塞入原始材料、不依赖本机绝对路径。对外公开时另做可公开的副本，经确认后再放入 `pub`；不复制整个运行目录，也不提交缓存、状态、原始样本或日志。
+运行目录即使使用公开定义，也始终创建在 `pri`，脚本不会往 `pub` 写任何文件。运行状态写入 pipeline 独占的 SQLite 库。`pri/` 整体由 Git 忽略；它不是凭据存储，也不是访问控制。流程执行者按需建数据和产出子目录，不在仓库其他位置落一套运行文件。证据用简短描述和相对路径（从 `run_dir` 起算），不塞入原始材料、不依赖本机绝对路径。对外公开时另做可公开的副本，经确认后再放入 `pub`；不复制整个运行目录，也不提交缓存、状态、原始样本或日志。
 
 ## 公开流程
 
@@ -55,7 +55,7 @@ steps:
 
 ## 操作
 
-需要 Linux（包括 WSL 的 Linux 文件系统）、工具箱中可写的 `tools/pipeline/pri/`（不存在时由 `start` 创建），以及装有 [PyYAML](https://pypi.org/project/PyYAML/) 的 Python 3.10+。用 `python3 -c 'import yaml; print(yaml.__version__)'` 确认所选解释器能导入 PyYAML，版本范围见 [`requirements.txt`](requirements.txt)。缺依赖时，在有安装权限的 Python 虚拟环境中运行 `python3 -m pip install -r pipeline/requirements.txt`。装好后，运行流程不联网。以下命令从工具箱根执行，示例只用合成证据。需要查看历史和回放时，先生成只读查看数据：
+需要 Linux（包括 WSL 的 Linux 文件系统）、工具箱中可写的 `tools/pipeline/pri/`（不存在时由 `start` 创建），可写的本地 SQLite 数据库目录，以及装有 [PyYAML](https://pypi.org/project/PyYAML/) 的 Python 3.10+。用 `python3 -c 'import sqlite3, yaml; print(sqlite3.sqlite_version, yaml.__version__)'` 确认所选解释器能导入 PyYAML，版本范围见 [`requirements.txt`](requirements.txt)。缺依赖时，在有安装权限的 Python 虚拟环境中运行 `python3 -m pip install -r tools/pipeline/requirements.txt`。装好后，运行流程不联网。以下命令从工具箱根执行，示例只用合成证据。需要查看历史和回放时，先生成只读查看数据：
 
 ```sh
 python3 tools/pipeline/control.py validate tools/pipeline/pub/prompt-admission/pipeline.yaml
@@ -79,16 +79,27 @@ python3 tools/pipeline/control.py start comment-cleanup "$FILES_RUN_ID" --scope 
   --file bbt/coroutine/detail/Processer.hpp
 ```
 
-`files` 模式的路径必须是仓库内相对路径，`--file` 可以重复，范围会写入冻结的 `state.json`，并由 `status` 返回。控制器不检查目标仓库是否存在这些文件，盘点节点负责报告缺失、声明/实现配对和无法安全处理的范围。
+`files` 模式的路径必须是仓库内相对路径，`--file` 可以重复，范围会随 SQLite 中的运行快照冻结，并由 `status` 返回。控制器不检查目标仓库是否存在这些文件，盘点节点负责报告缺失、声明/实现配对和无法安全处理的范围。
 
 | 命令 | 行为 |
 | --- | --- |
 | `validate YAML` | 只读检查指定 YAML 并输出节点、事件与目标；也可检查未归档的草稿。 |
-| `start NAME RUN_ID [--scope MODE] [--file PATH]` | 按名称找到唯一的流程定义，确认 `id` 与名称相同，创建新的私有运行目录并冻结 YAML 快照和可选范围。`--file` 只用于 `--scope files`，可以重复。 |
-| `status NAME RUN_ID [--history] [--graph]` | 只读返回当前节点、可用事件、状态、修订号及定义 SHA‑256；`--history` 附事件历史，`--graph` 附完整节点和入口，供查看器使用。 |
-| `advance NAME RUN_ID --expect REVISION --event EVENT --evidence TEXT` | 在文件锁内校验修订号和事件，记录非空证据，原子写入一次转换。修订号从 0 开始，自环也会加 1。若报错或遇到修订冲突，先查看 `status`，不要盲重试。 |
+| `start NAME RUN_ID [--scope MODE] [--file PATH] [--session ID]` | 找到唯一的流程定义，确认 `id` 与名称相同，创建私有运行目录并冻结 YAML 和范围。`--file` 只用于 `--scope files`，可重复。 |
+| `status NAME RUN_ID [--history] [--graph]` | 返回当前节点、可用事件、控制状态、修订号、定义 SHA‑256 和 `runtime` 详情。`--history` 附旧格式的转换历史和原始事件，`--graph` 附查看器所需的旧格式入口和节点。 |
+| `advance NAME RUN_ID --expect REVISION --event EVENT --evidence TEXT [--session ID]` | 在一个 SQLite 写事务中核对修订号和事件，记录非空证据，推进一条边。修订号从 0 开始，自环也会加 1。冲突后先查 `status`，不要盲重试。 |
+| `report NAME RUN_ID --kind KIND [--task ID] [--label TEXT] [--message TEXT] [--percent N] [--outcome ok\|failed\|skipped] [--reason TEXT] [--session ID]` | 为当前节点写入并返回一条上报事件，不推进、不消耗修订号；已停止的运行不能上报。 |
+| `list [--pipeline NAME] [--status STATUS]` | 返回 `{"runs":[...]}`，可按流程和派生状态过滤，最近活动的运行排在前面。 |
+| `import-legacy [--dry-run]` | 扫描 `pri/*/runs/*/state.json`，逐个报告导入、跳过或失败。不修改旧文件；重复导入跳过库中已存在的运行。 |
 
-成功时 stdout 输出 JSON，退出码为 0；定义、状态或 I/O 错误写入 stderr，退出码为 1；参数解析错误为 2。三个运行命令都返回绝对路径 `run_dir`，以脚本所在的 `tools/pipeline/` 为基准，与当前工作目录无关。受控定义和运行路径、`state.json` 不接受符号链接。等待中的运行仍为 `running`。只有 `status` 和 `validate` 是只读命令。
+`report` 支持 `task.started`（必填 `--task`，可选 `--label`）、`task.progress`（必填 `--task`，可选 `--message` 和 0–100 的整数 `--percent`）、`task.finished`（必填 `--task` 和 `--outcome`，可选 `--message`）、`node.blocked`（必填 `--reason`）、`node.unblocked`（可选 `--message`）和 `note`（必填 `--message`）。`--session ID` 将会话绑定为运行的 owner；状态查询不建立绑定。
+
+```sh
+python3 tools/pipeline/control.py report prompt-admission "$RUN_ID" --kind node.blocked --reason '等待审阅'
+python3 tools/pipeline/control.py report prompt-admission "$RUN_ID" --kind node.unblocked --message '审阅已返回'
+python3 tools/pipeline/control.py list --pipeline prompt-admission --status running
+```
+
+成功时 stdout 输出 JSON，退出码为 0；业务或 I/O 错误写入 stderr，退出码为 1；参数解析错误为 2。`start`、`status` 和 `advance` 返回绝对路径 `run_dir`，以脚本所在的 `tools/pipeline/` 为基准，与当前目录无关。受控定义、运行路径及旧版 `state.json` 不接受符号链接。`validate`、`status`、`list` 和 `import-legacy --dry-run` 不写入运行数据。
 
 ### 历史查看与回放
 
@@ -107,14 +118,26 @@ python3 tools/pipeline/control.py status prompt-admission "$RUN_ID" --history --
 
 ## 状态和维护
 
-- **运行态只走脚本。** 不直接创建、读写、补丁修改或复制 `state.json` 来改变流程位置。每次推进只记录可定位的最小证据（例如产物路径、审阅记录编号、失败原因），不要记录真实凭据或原始私有材料。
-- `state.json` 由脚本管理，保存启动时的 YAML 快照及事件、证据和时间，当前节点从历史推导。状态更新用同目录原子替换；并行提交同一修订号最多接受一次。脚本入口和文件锁约束协作调用；两者不提供对同一系统账号的防篡改隔离，也不验证证据真假或人物身份。
-- YAML 是源码，可按普通代码变更维护。改完先 `validate`，再开新运行试走受影响的分支、回环和终点。已有运行仍使用启动时的定义。旧版 YAML 运行不自动迁移；停掉推进后，可将整个运行目录原样移到 `pri/<name>/runs/<run-id>/` 的空闲位置，再用 `status <name> <run-id>` 核对。XML 原型创建的运行仍须用旧脚本续跑，或新开 YAML 运行。不要编辑快照。
+- **运行态只走脚本或运行时接口。** 不直接修改数据库或旧状态文件。数据库默认在 `~/.bbt/pipeline/pipeline.db`，可用 `BBT_PIPELINE_DB` 指定其他路径；CLI 与网关要共享运行状态时须指向同一个文件。新数据库父目录以 `0700` 创建。库由 pipeline 独占，表仍带 `pipeline_` 前缀，SQLite 使用 WAL；并行提交同一修订号只接受一次。这不是对同一系统账号的防篡改隔离，也不验证证据真假或人物身份。
+- **只记录必要元数据。** 不放入原始提示词、工具参数、工具输出、模型回复、子代理摘要或凭据。主动提交的 `evidence`、`message`、`label` 以及观测的 `error` 分别限 4000、2000、200、200 字符，截断时标记 `truncated`。单条事件的 JSON `data` 不超过 16 KB。
+- **控制状态与观测状态分开。** `status` 顶层保留 `running`、`finished`、`exhausted`；`runtime.status`（也是 `list` 使用的状态）还会显示本次停留的 `blocked`，或长期无活动的 `stalled`。`BBT_PIPELINE_STALL_AFTER` 以秒计，默认 1800；CLI 和网关应设为同一值。上报和观测都不推进流程。
+- YAML 是源码，可按普通代码变更维护。改完先 `validate`，再开新运行试走受影响的分支、回环和终点。已有运行沿用启动时冻结的定义和图，不读取当前 YAML 来复算状态。
 - 当前支持一条流程中一次一步，由人或 agent 依据可观察结果选择事件。这里的一次一步只约束状态推进，不限制节点内部的主会话编排。需要并行处理时，主会话负责按已冻结范围切片、fan-out 子代理、等待全部返回、fan-in 校验批次数量和写入范围，再提交一个汇合事件。子代理不得共享写入文件，主会话不得在结果未齐时推进汇合事件。
 - 并行批次必须有明确的汇合产物和退出条件。至少记录批次总数、已返回数、失败数、重复或冲突文件数、未覆盖项和下一步事件。无法汇合时进入 `blocked`，不要把已派发当成已完成。
 
+### 迁移旧运行
+
+`state.json` 已退役：新运行不再写它，查询也不再直接读它。停用旧控制器后，先对目标库做试运行，再实际导入：
+
+```sh
+python3 tools/pipeline/control.py import-legacy --dry-run
+python3 tools/pipeline/control.py import-legacy
+```
+
+命令输出 `imported`、`skipped`、`failed` 计数和逐条结果；试运行的 `imported` 表示将导入。任何单条失败都会被记录，其余运行继续处理，最终退出 1。迁移读取 v2 状态文件中冻结的 YAML 定义、范围和历史；保留历史时间，没有历史的运行以文件修改时间为创建时间。旧文件不删除。XML 原型运行不能导入，可用旧脚本查看或另开 YAML 运行。
+
 ## 验证
 
-从仓库根运行 `python3 -B -m unittest discover -s pipeline/tests -v`。测试通过真实命令行和隔离的临时目录验证流程推进、快照、并发、目录约定及 `status --graph` 输出，不写入仓库的 `pri/`。查看器的布局和浏览器交互需要在 Chromium 或 Firefox 中手工检查。
+在临时位置复制 `tools/pipeline/` 下的 `control.py`、`pipeline_runtime.py` 和 `pub/`。先令 `BBT_PIPELINE_DB` 指向该临时位置的 SQLite 文件，再在副本内执行 `validate`、`start`、`report`、`advance`、`status --history --graph` 和 `list`。用同一个 `--expect` 并行提交两次，只应成功一次。验证导入时保留旧文件的目录结构和修改时间，依次执行试运行、导入、再次导入，第三次应全部跳过。原 `tests/test_control.py` 仍假定单文件控制器和 `state.json` 写入，不适用于新运行时。
 
-未验证 macOS、Windows 原生环境、网络文件系统、断电恢复和不同宿主的 skill 自动触发。脚本、示例和测试均不依赖真实 bad case、外部 eval 平台或 CI。
+未验证 macOS、Windows 原生环境、网络文件系统、断电恢复、浏览器交互和不同宿主的 skill 自动触发。命令和示例不依赖外部 eval 平台或 CI。
