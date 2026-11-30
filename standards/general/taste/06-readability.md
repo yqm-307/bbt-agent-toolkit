@@ -1,124 +1,34 @@
-# 可读性:让人读懂的判断
+# 可读性
 
-> 倾向让读者在同一抽象层次、局部就能推理;当拆开细节反而逼读者来回跳转时,留在原地。
+<a id="local-reasoning"></a>
+## 一个抽象层次，局部就能推理
 
-本篇只补结构缺口:名字与注释见[表达准则](../naming.md),提取依据见[职责与抽象](../code-taste.md)。
+业务步骤和索引、切片、单位换算挤在一起时，提取能独立命名的细节，让读者顺着业务层读。单次调用也值得提取，如果名字能替调用点解释行为；如果名字不比表达式提供更多信息，读者必须跳过去才能知道做什么，就留下或改善局部命名。依赖远处状态或隐式调用顺序时，先让数据通过参数与返回值流动，相关决定放近；日志、指标等真横切规则在多处重复且发生漂移时，再统一至适当所有者。见 [调用点命名](../naming.md#names-at-call-sites)、[实现注释](../documentation.md#implementation-comments)。
 
-## 代码里的信号
+同一个计费契约：按到达次序逐条解析并累加，首条不合法即停止。原先循环内同时做分隔、取列与累加；提取只降低表达层次，不先 `map(parse_line)` 物化全部输入：
 
-- 同一函数里既有"计费、发货"式的业务步骤,又有切片、索引、单位换算等实现细节,读一段要换两层脑筋。
-- 判断一段代码做什么,要打开它调用的函数、翻远处的配置,或在脑中重放调用顺序。
-- 有效分支藏在嵌套深处;条件里否定叠加,或把多个概念压进一个表达式。认知负荷指读者为跟上代码要在脑中同时保住的事实量,以上现象都在抬高它。
-- 写法要逐步推演才能确认与直白做法等价,读者只能整体信任,无法局部核对。
+```text
+for line in lines:
+    fields = split_invoice_line(line)
+    cents = parse_required_cents(fields)
+    total += cents
 
-## 正反例
-
-例 1 反例错在:读完嵌套的三层才见到有效分支,三个否定条件要读者自己配对。
-
-```python run
-def can_cancel(paid, shipped, disputed):
-    if not paid:
-        if not shipped:
-            if not disputed:
-                return True
-    return False
-
-assert can_cancel(False, False, False)
-assert not can_cancel(True, False, False)
-assert not can_cancel(False, False, True)
+for line in lines:
+    total += parse_line_cents(line)
 ```
 
-原文验证记录（迁移未重跑）:已运行(python 3.14.9)
+`parse_line_cents` 保留原两步、失败类型与时序；不预读下一行、不引入中间数组。若解析步骤本来已一眼看懂，内联反而更清楚。三步异或不如标准交换（例如 `std::swap`）直接；仓内已有明确命名、读者认识的惯例则不必展开。
 
-正例:先合成有名字的判断,再用卫语句提前排除,只剩肯定式。
+<a id="preserve-behavior"></a>
+## 拍平控制流，不改实际执行
 
-```python run
-def can_cancel(paid, shipped, disputed):
-    settled = paid or shipped
-    if settled or disputed:
-        return False
-    return True
+有效路径藏在深层否定时，命名复杂谓词或用卫语句先排除；条件必须保持短路和原来的求值次数，不能把有副作用的参数、读取或调用移出守卫。若早退越过手动释放、计数、审计或通知，先用可靠清理机制，或保留共同出口；不靠读者猜哪条分支做过清理。单次失败、错误集合、状态变更、日志、回调次数和顺序都是可观察行为；等价不是只断言一个正常返回值。
 
-assert can_cancel(False, False, False)
-assert not can_cancel(True, False, False)
-assert not can_cancel(False, False, True)
-```
+例：仅当队列还接单才取下一个元素；把 `take()` 提到 `if accepting` 前，即使关闭时仍返回 `Closed`，也会消费队列。核对关闭分支没有调用 `take()`；失败路径也要比较副作用和释放责任。构造与释放机制见 [所有权](../ownership-and-concurrency.md#ownership)。
 
-原文验证记录（迁移未重跑）:已运行(python 3.14.9)
+## 出处与核验
 
-例 2 反例错在:业务步骤(应收合计)与字符串解析(切分、取列、剥前缀)挤在同一层。
-
-```ts run
-import assert from "node:assert";
-function receivable(rows: string) {
-  let cents = 0;
-  for (const row of rows.split("\n")) {
-    if (row.trim() === "") continue;
-    const cells = row.split(",");
-    const qty = Number(cells[1].slice(1));
-    cents += qty * Number(cells[2]);
-  }
-  return cents;
-}
-
-assert.strictEqual(receivable("sku1,x3,199\nsku2,x1,450"), 1047);
-```
-
-原文验证记录（迁移未重跑）:已运行(node v26.12.1 直接运行 .ts,只剥类型)
-
-正例:解析下沉到 parseLine,主函数只剩业务步骤;反方向何时合回见翻转表 R1。
-
-```ts run
-import assert from "node:assert";
-function parseLine(row: string) {
-  if (row.trim() === "") return null;
-  const cells = row.split(",");
-  return { qty: Number(cells[1].slice(1)), unitCents: Number(cells[2]) };
-}
-
-function receivable(rows: string) {
-  let cents = 0;
-  for (const line of rows.split("\n").map(parseLine)) {
-    if (line === null) continue;
-    cents += line.qty * line.unitCents;
-  }
-  return cents;
-}
-assert.strictEqual(receivable("sku1,x3,199\nsku2,x1,450"), 1047);
-```
-
-原文验证记录（迁移未重跑）:已运行(node v26.12.1 直接运行 .ts,只剥类型)
-
-例 3 反例错在:三步异或要逐行推演才等于交换;临时变量版一眼可核对。
-
-```cpp run
-#include <cstdio>
-int main() {
-    int a = 3, b = 5;
-    a ^= b; b ^= a; a ^= b;
-    if (a != 5 || b != 3) return 1;
-    int c = 3, d = 5;
-    int t = c; c = d; d = t;
-    if (c != 5 || d != 3) return 1;
-    std::printf("ok\n");
-    return 0;
-}
-```
-
-原文验证记录（迁移未重跑）:已运行(g++ 15.2.0 -std=c++20)
-
-## 判据翻转的条件
-
-按行检查,命中哪行按哪行;都不命中按倾向列。不得为审美改变既有公共行为。
-
-| 规则 ID | 条件 | 倾向 | 翻转条件(含可观察信号) | 未知时 |
-|---|---|---|---|---|
-| R1 同层 | 业务步骤与实现细节同层出现 | 细节下沉进有名字的步骤函数 | 帮助函数只有一处调用、名字不比代码多给信息,读懂调用点仍要跳进它的函数体(Beck 同页承认方法拆多后控制流难追,见出处 1) | 保持原地,先改局部命名 |
-| R2 局部 | 行为取决于别处的状态、配置或隐式调用顺序 | 依赖改走参数与返回值,相关代码放近 | 行为是横切约定(日志、指标这类不属于单个调用点的公共行为):各调用点重复同一段设置且已漂移(出处 2 作者自述须与 DRY 权衡) | 先写显式参数版,再权衡集中 |
-| R3 嵌套 | 有效分支在嵌套深处,条件否定叠加或混多个概念 | 卫语句先排除、复杂条件命名、拍平 | 某条提前返回路径在获取资源之后且没有与之配对的释放,语言又无自动清理 | 单出口,或用语言自带的清理机制 |
-| R4 机灵 | 写法要逐步推演才能确认等价于直白做法 | 直白啰嗦,让下一个读者不用推演 | 该写法在本仓已是命名的惯例:同类写法多处出现,且有文档或注释指认其名字 | 选直白版 |
-
-## 出处
+以下沿用既有核验，未重查。Martin 的短函数主张经 [与 Ousterhout 的讨论](https://raw.githubusercontent.com/johnousterhout/aposd-vs-clean-code/main/README.md) 转引，原书未取得；双方差异是小单元减少当前记忆量，还是浅接口增加跨处推理，本页不采行数阈值。旧示例曾记录 Python 3.14.9、Node 26（只剥类型执行）及 g++ 15.2.0 C++20 的运行，未重跑；新对照为伪代码。
 
 | # | 论断 | 出处与位置 | 状态 |
 |---|---|---|---|
@@ -128,6 +38,4 @@ int main() {
 | 4 | 嵌套等破坏线性阅读流的结构使代码更难懂 | G. Ann Campbell, Cognitive Complexity, SonarSource 博文, 2016: https://www.sonarsource.com/blog/cognitive-complexity-because-testability-understandability/ | 已核 |
 | 5 | 认知负荷是完成任务要思考的量;早退让读者只跟正路 | Artem Zakirullin, Cognitive load is what matters, GitHub: https://github.com/zakirullin/cognitive-load | 已核 |
 
-保留与例外:出处 1 同页 Beck 承认方法拆多后控制流难追(R1 翻转依据);出处 2 作者自述 LoB 须与 DRY 等权衡、由开发者裁决(R2 翻转依据);出处 3 原文谈语言构件层面,本篇只借"缠"的意象谈函数内结构,不外推到架构;出处 4 的白皮书含计分规则,本仓不采为阈值;出处 5 作者自述是宽泛用法,其工作记忆数字不采。
-
-延伸阅读(未核):Kernighan & Plauger《The Elements of Programming Style》(1974/1978)的调试名言;未读到书内原页,故正文只作不署名的一般表述。
+Beck 同页承认拆太多方法会难追控制流；Gross 明说局部性要与 DRY 权衡。Hickey 讨论语言构件，本页只借其「缠」的意象，不外推到架构；Campbell 的计分与 Zakirullin 引用的工作记忆数字不作为阈值。未核 Kernighan 与 Plauger《The Elements of Programming Style》的书内原页。

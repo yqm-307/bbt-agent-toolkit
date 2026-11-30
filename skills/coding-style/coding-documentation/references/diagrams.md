@@ -1,55 +1,7 @@
-# 图表与关系图
+# 图表：先区分源码关系、设计意图和运行证据
 
-## Graphviz
+- **Graphviz**：Doxygen 的 `HAVE_DOT = YES` 用本地 `dot` 生成继承、include 和类关系图；源码关系不等于业务状态、部署架构或真实时序。调用／被调用图可能很大且噪声高，按页需要再开。图像格式和规模限制见[候选配置](../templates/Doxyfile.in)；缺 `dot` 时图记为未生成，不因文字文档可用就算通过。
+- **Mermaid**：状态图、时序图、流程图保留 Markdown 内图源或独立 `.mmd`。Doxygen／站点版本能否解析、浏览器或服务端如何渲染，都按目标宿主与本地资源实测；不假定所有版本或模式均支持。不要默默引入外部 CDN。
+- **PlantUML**：已有 UML 或需要相应语法时保留 `.puml`。通常需 Java、固定版本 JAR，某些布局还需 Graphviz；确认资源齐备后才设 `PLANTUML_JAR_PATH`，验收记录版本与实际渲染命令。私有图源不送第三方服务。
 
-Doxygen 的 `HAVE_DOT = YES` 可调用 Graphviz `dot` 生成继承、include、类/成员关系以及可选调用/被调用图。它表达的是源码可观察关系，不等于运行时实际时序或业务架构。
-
-建议默认：
-
-```text
-HAVE_DOT = YES
-UML_LOOK = YES
-CALL_GRAPH = NO
-CALLER_GRAPH = NO
-DOT_IMAGE_FORMAT = svg
-```
-
-调用图可能很大、慢且噪声高；按页面或任务显式开启，不把全仓调用图作为默认门禁。缺 `dot` 时保留文字文档并把图状态记为未生成，不伪造通过。
-
-## Mermaid
-
-状态图、时序图、流程图和架构草图优先保留 Mermaid 源码：
-
-````markdown
-```mermaid
-stateDiagram-v2
-    [*] --> Running
-    Running --> Closing: request_shutdown()
-    Closing --> Closed: resources released
-    Closed --> [*]
-```
-````
-
-Mermaid 源文件是设计表达，不由 Doxygen 从 C++ 自动生成。站点是否渲染 Mermaid 由宿主决定；Doxygen 新版本可处理 Mermaid 命令，但版本和输出模式需实测，不把文档站的 Mermaid 能力倒推给所有 Doxygen 版本。
-
-## PlantUML
-
-既有 UML 或需要 PlantUML 生态时保留 `.puml`：
-
-```plantuml
-@startuml
-actor Client
-Client -> Application : request_shutdown()
-Application -> Resource : close()
-Resource --> Application : closed
-@enduml
-```
-
-PlantUML 通常需要 Java 和固定版本的 JAR；`PLANTUML_JAR_PATH` 只在真实依赖已准备并获授权后填写。源文件、工具版本和渲染命令必须可复现，不能只提交截图。
-
-## 选择原则
-
-- 代码结构事实：Doxygen + Graphviz。
-- 状态/时序/架构意图：Mermaid 或 PlantUML 源。
-- 不能用自动图替代 ADR、契约或真实运行证据。
-- 图表节点、箭头和标签若代表运行行为，必须标注“设计/实测/示意”中的一种。
+节点和箭头涉及运行行为时标明「设计」「实测」或「示意」，自动图不替代契约或运行证据。保留可编辑的图源；验收具体渲染结果，不用一张静态截图冒充可复现的图表。

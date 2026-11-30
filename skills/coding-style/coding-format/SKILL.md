@@ -3,44 +3,20 @@ name: coding-format
 description: "Use when formatting or checking source code mechanically with language-specific tools and repository configs."
 related_skills: [clean-code]
 ---
-# coding-format：代码格式化与检查
+# coding-format：机械格式化与只读检查
 
-把**机械格式化**和**只读格式检查**交给语言工具；把工具无法判断的语义分组、宏例外和风格取舍交给 agent。先选目标仓已有配置与工具，不把本 skill 的模板覆盖项目真源。
+输入：目标仓、授权文件范围、check 或 format 意图。先核实际生效的 formatter、版本、配置与忽略范围；排除预期不处理的生成物、vendor 和构建输出。目标仓已有配置优先，无配置才考虑语言页的候选。范围或配置不明时先停，不默认全仓写回。
 
-## 两种能力
+| 语言 | 工具、配置和判定 |
+|---|---|
+| C/C++ | [clang-format](../../../standards/cpp/format.md) |
+| Python | [Ruff format 或已有 Black](../../../standards/python/format.md) |
+| Go | [gofmt](../../../standards/go/format.md) |
 
-| 能力 | 意图 | 细则 |
-|---|---|---|
-| format | 生成格式化结果，写回前先看 diff | [references/workflow.md](references/workflow.md)「format」 |
-| check | 只读发现格式差异，不写源文件 | [references/workflow.md](references/workflow.md)「check」 |
+1. **只读 check**：运行语言的只读入口一次，区分无差异、有差异和 ERROR/BLOCKED；缺工具、配置无效、版本不匹配或解析失败都不算 clean。
+2. **format**：无写回授权只给建议 diff；批量、换配置或宏等高风险变更先看预览。写回仅限约定文件，再运行只读检查。配置冲突或意外差异先缩小范围，不顺手修 lint、改命名或逻辑。
+3. 报告文件范围、实际版本与配置、命令退出码、差异或失败原因、未覆盖项。clean 仅表示符合该 formatter/config，不替代语义检查或测试。
 
-## 语言路由
+适用于能运行对应原生 CLI 的宿主；依赖自备，缺失不自动安装或联网。维护模板时从工具箱根运行 `python3 skills/coding-style/coding-format/scripts/validate.py`（Python 3.11+，默认只核结构）；显式传 `--clang-format`、`--ruff` 或 `--gofmt` 加对应的可执行文件路径才实跑；`--require-all` 要求三种探针均通过。
 
-| 语言 | 参考 | 默认工具路径 |
-|---|---|---|
-| C/C++ | [../../../standards/cpp/format.md](../../../standards/cpp/format.md) | `clang-format` |
-| Python | [../../../standards/python/format.md](../../../standards/python/format.md) | `ruff format`；仓库已有 Black 时跟仓库 |
-| Go | [../../../standards/go/format.md](../../../standards/go/format.md) | `gofmt` |
-
-不在表内的语言先查目标仓工具；不要把 C++ 120 列、Python 88 列或 Go 规则套到其他语言。
-
-## 读取顺序
-
-1. 执行顺序、配置与安装、输出与停止判据：[references/workflow.md](references/workflow.md)。
-2. 语言工具、命令、退出码与安装：[../../../standards/cpp/format.md](../../../standards/cpp/format.md)、[../../../standards/python/format.md](../../../standards/python/format.md)、[../../../standards/go/format.md](../../../standards/go/format.md)。
-3. 候选配置：[../../../standards/cpp/clang-format.yaml](../../../standards/cpp/clang-format.yaml)、[../../../standards/python/ruff.toml](../../../standards/python/ruff.toml)。
-
-## 边界
-
-- 目标仓已有 formatter、配置与忽略范围优先；候选模板只在没有既有配置时试用，不把用户偏好强盖仓规。
-- check 的失败路径 fail closed：工具缺失或失败、配置无效、输入无法解析、版本不匹配一律 BLOCKED/ERROR，不能当作 clean；也不通过忽略全部 warning 隐藏问题。
-- 不自动安装、不隐式联网、不把工具二进制提交进仓库；安装只能在获准的环境和范围内进行。只有获得写回授权才使用原地 format。
-- check clean 只说明符合该 formatter/config，不替代 clean-code 的设计/命名/可读性判断、语言编译器、lint、测试、review 或提交门禁。
-
-结构与三语言实测入口：`python3 skills/coding-style/coding-format/scripts/validate.py`（显式传 `--clang-format`/`--ruff`/`--gofmt`，或用 `--require-all` 要求三种工具都实跑）。
-
-## 迁移适配说明
-
-- 格式检查依赖按语言自备：clang-format、ruff、gofmt/Go（获取方式见各 references）；`scripts/validate.py` 需 Python 3.11+（用到 tomllib）。
-- 文中 `python3 skills/coding-style/coding-format/scripts/...` 命令从本工具箱仓库根执行；放在别处时改为实际路径。
-- 既有验证入口随包保留，**本次迁移未运行**；新机器可用性未验证。
+验证状态：2026-11-30 在 WSL 实跑：结构检查与 clang-format 23.1.3 探针通过；Ruff、gofmt 未运行。其他宿主与干净环境未验证。

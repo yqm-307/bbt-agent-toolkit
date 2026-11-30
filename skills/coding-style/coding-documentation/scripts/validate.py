@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
@@ -84,9 +85,10 @@ struct Derived : Base {
         if result.returncode != 0:
             raise RuntimeError(result.stderr or 'Doxygen export failed')
         output = work / 'docs/doxygen'
-        warnings = (output / 'warnings.log').read_text(encoding='utf-8')
-        if warnings.strip() or result.stderr.strip():
-            raise ValueError('Export produced warnings: ' + warnings + result.stderr)
+        warning_log = output / 'warnings.log'
+        warnings = warning_log.read_text(encoding='utf-8') if warning_log.exists() else None
+        if (warnings and warnings.strip()) or result.stderr.strip():
+            raise ValueError('Export produced warnings: ' + (warnings or '') + result.stderr)
         html = output / 'html'
         index = (html / 'index.html').read_text(encoding='utf-8')
         if 'doxygen-awesome.css' not in index or (html / css.name).read_bytes() != css.read_bytes():
@@ -102,7 +104,8 @@ struct Derived : Base {
             raise ValueError('Graphviz inheritance output missing')
         if fixture.read_bytes() != original:
             raise ValueError('Export changed source fixture')
-        return {'status': 'PASS', 'checks': ['export', 'warnings-empty', 'html-theme',
+        return {'status': 'PASS', 'warning_log': 'empty' if warnings is not None else 'not-created',
+                'checks': ['export', 'no-observed-warnings', 'html-theme',
                 'public-symbol-params-return', 'chinese', 'graphviz', 'source-unchanged'],
                 'limitations': ['Synthetic fixture only; no browser visual test',
                                 'No Mermaid, PlantUML or manual dark-mode-button test']}
@@ -110,7 +113,7 @@ struct Derived : Base {
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--doxygen', help='explicit doxygen binary; no installation is attempted')
+    parser.add_argument('--doxygen', help='doxygen path or PATH command; no installation is attempted')
     parser.add_argument('--awesome-dir', help='explicit local theme directory; enables real export probe')
     parser.add_argument('--require-export', action='store_true', help='fail if export inputs were not supplied')
     args = parser.parse_args()
@@ -124,17 +127,22 @@ def main():
     except (OSError, ValueError) as exc:
         report['structure'] = {'status': 'FAIL', 'error': str(exc)}
         failures.append('structure')
+    binary = None
     if args.doxygen:
         try:
-            report['tools']['doxygen'] = probe_doxygen(args.doxygen)
-        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            found = shutil.which(args.doxygen)
+            if found is None:
+                raise ValueError(f'Doxygen executable not found: {args.doxygen}')
+            binary = str(Path(found).resolve(strict=True))
+            report['tools']['doxygen'] = probe_doxygen(binary)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             report['tools']['doxygen'] = {'status': 'FAIL', 'error': str(exc)}
             failures.append('doxygen')
     else:
         report['tools']['doxygen'] = {'status': 'UNVERIFIED', 'reason': 'No explicit binary supplied'}
-    if args.doxygen and args.awesome_dir and not failures:
+    if binary and args.awesome_dir and not failures:
         try:
-            report['export'] = probe_export(str(Path(args.doxygen).resolve()), args.awesome_dir)
+            report['export'] = probe_export(binary, args.awesome_dir)
         except (OSError, ValueError, RuntimeError, ET.ParseError, subprocess.SubprocessError) as exc:
             report['export'] = {'status': 'FAIL', 'error': str(exc)}
             failures.append('export')
