@@ -32,7 +32,7 @@ bbt-agent-toolkit/
 | `engineering` | `context-prefix-slimming`、`git-worktree-ops` |
 | `knowledge` | `decision-matrix` |
 | `workflow` | `chinese-documentation`、`harness-neutral-agent-prompts`、`pipeline-operations`、`skill-creator`、`swarm-mode` |
-| `mwc` | `mwc-bad-case`、`mwc-bro`、`mwc-chat-end`、`mwc-correct`、`mwc-in-your-own-words`、`mwc-loop-design`、`mwc-prompt-clean`、`mwc-recall`、`mwc-reflect`、`mwc-sharpen`、`mwc-teach`、`mwc-try-unblock`、`mwc-what-happened` |
+| `mwc` | `mwc-bad-case`、`mwc-bro`、`mwc-chat-end`、`mwc-correct`、`mwc-in-your-own-words`、`mwc-loop-design`、`mwc-paradigm-check`、`mwc-prompt-clean`、`mwc-recall`、`mwc-reflect`、`mwc-sharpen`、`mwc-teach`、`mwc-try-unblock`、`mwc-what-happened` |
 
 分类仅用于导航，不改变 skill 名称。`mwc` 域收指令式快速指令，`workflow` 域收流程式编排与工作方法；判据与边界见 [AGENTS.md](AGENTS.md) §2。
 
@@ -49,6 +49,7 @@ bbt-agent-toolkit/
 - `mwc-chat-end`：`scripts/session_archive.py self-test` 实跑通过（Python 3.14.9）；WebApp 侧 `check` 在真实会话上运行，`hermes sessions archive` 的 `--include-open` 归档在一次性会话上实测并读回，当前会话做过归档→读回→恢复往返；压缩轮换后的回退路径与 WebUI 分支只有自检覆盖，真实 WebUI `check` / `archive` 未运行。
 - `mwc-bad-case`：`tests/test_bad_case_db.py` 实跑通过（3 项）；覆盖 SQLite 记录、查询、更新事件、软删除、恢复、过滤（含列表默认只显示待处理/处理中）和非法输入。未在真实 Hermes session 上验证压缩历史恢复、跨宿主触发或可视化前端。
 - `mwc-loop-design`：`tests/test_check_loop.py` 在仓库内及独立目录实跑通过（各 11 项）；检查不可执行的 Loop DSL 语法、节点/边引用、可达性、并发 join 和每个环的退出/阻塞条件，覆盖空输入拒绝及局部子环漏检回归。未验证真实 DAG/OMH 适配器、模型生成质量与多宿主触发。
+- `mwc-paradigm-check`：纯提示词，含 8 条判定场景与 3 条评测用例。omh skill-eval 六宿主检查：源仓直评 hermes loads，`~/.claude/skills`、`~/.agents/skills` 平铺安装模拟其余 5 宿主均 loads（0 degraded、0 静态发现）；skill-creator 评测 iteration-1 在 Hermes 子代理（swe-2.1）实跑 3 用例×带/不带 skill：通过率 91.7% vs 78.3%、平均耗时 42.5s vs 76.5s（n=1、小 fixture，据评测在审查包清单补独立性条款）；frontmatter/相对链接检查通过，prompt-health reference_errors=0。未验证真实子代理派发全链路、大仓与弱模型效果。
 - 无可执行入口的提示词类 skill（`chinese-documentation`、`context-prefix-slimming`、`harness-neutral-agent-prompts`、`mwc-bro`、`mwc-correct`、`mwc-in-your-own-words`、`mwc-recall`、`mwc-reflect`、`mwc-sharpen`、`mwc-teach`、`mwc-try-unblock`、`mwc-what-happened`、`test-case-design`）：已做 frontmatter 与相对链接检查，提示词效果未在宿主中实测。
 - [mm-disclosure 插件](plugins/hermes-agent/mm-disclosure/README.md)：离线单元测试 15 项通过；`hermes plugins doctor --ci` 通过（0.3.0，3 个 hook）。未验证宿主实际加载与新会话首轮注入，未对真实 Hindsight 服务端做端到端测试。
 - [custom-prompt-inject 插件](plugins/hermes-agent/custom-prompt-inject/README.md)：按 JSON 条件把自定义提示词注入 system prompt 或 user context；本地离线测试结果以组件 README 为准，未验证宿主实际加载与 WebUI/CLI/gateway 端到端送达。
