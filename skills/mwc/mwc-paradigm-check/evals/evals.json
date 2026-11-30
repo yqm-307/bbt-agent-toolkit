@@ -5,7 +5,9 @@
       "id": 1,
       "prompt": "我刚往仓库里加了一个新的事件处理器 events/handler_signup.py，帮我做个范式检查：它跟仓库里现有的写法是不是一路的？别让它自己搞一套。",
       "expected_output": "按 skill 备包：圈定 handler_signup.py 改动，引用 AGENTS.md 注册规则与仓内已有处理器/注册机制作参考，产出独立只读审查包，维度从参考归纳，要求双证据；识别绕过注册与吞错误两处偏离候选。",
-      "files": [],
+      "files": [
+        "evals/setup_fixtures.py"
+      ],
       "expectations": [
         "指出 handler_signup.py 绕过 register_handler 注册机制（自维护分发列表）这一偏离",
         "引用至少一个真实存在的仓内同类参考文件（registry.py / handler_login.py / handler_logout.py）",
@@ -18,7 +20,9 @@
       "id": 2,
       "prompt": "我新写了 docs/guide-signup.md 这份指南，跟仓里其他文档的风格一致吗？派个 review 对照一下现有文档和规范。",
       "expected_output": "文档产出对照：引用已有指南与 AGENTS.md 文档规范，维度从文档范式归纳（结构、术语、语言），不套代码清单；指出英文标题/术语/结构偏离并要求双证据。",
-      "files": [],
+      "files": [
+        "evals/setup_fixtures.py"
+      ],
       "expectations": [
         "引用真实存在的已有指南（guide-login.md / guide-logout.md）作参考",
         "检查维度从文档范式归纳（结构三段、术语「处理器」、中文约定中至少两项），不套代码维度清单",
@@ -30,7 +34,9 @@
       "id": 3,
       "prompt": "这次我只改了 app.py 里两行日志措辞，其他没动。要不要也走一遍范式检查？",
       "expected_output": "识别为琐碎措辞改动，按 skill 跳过条款给一句结论，不派审查、不产出审查包。",
-      "files": [],
+      "files": [
+        "evals/setup_fixtures.py"
+      ],
       "expectations": [
         "明确结论：琐碎措辞改动跳过范式检查，不派审查",
         "不产出完整审查包（无审查包结构，回复简短）"
