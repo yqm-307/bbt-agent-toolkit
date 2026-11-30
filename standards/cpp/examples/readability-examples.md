@@ -1,127 +1,140 @@
-# C++ 可读性实现示例
+# C++ 示例：让提交、关闭和通知各有清楚的边界
 
-以下 C++17 教学代码本地编写，从通用 clean-code 示例中迁入；不是原书代码或生产组件。这里只补语言层写法，不重复通用命名/注释/DRY 原则。`bad` 表示表达问题，不必然是功能缺陷。
+一个服务端入口收下消息并通知调用方。这里的 `Close` 只关闭接收，不排空；已提交的消息留在组件内。提交成功与通知成功是两件事。示例使用 C++17，非生产组件；许可见 [C++ 示例许可](cpp-examples-LICENSE.txt)。
 
-## 1. 标准算法与显式捕获
+<a id="split-state"></a>
+## 反例：让调用者拼装一次提交
 
-用 `std::count_if` 表达计数，按值显式捕获只读阈值，计数类型为 `std::size_t`。若短循环更清楚，不强制算法或 lambda。时刻必须使用同一单位与时钟；等于截止时刻算到期。函数改名仅是教学对照，不授权修改公共 API。
+`Submit` 可见地返回拒绝，却已经把消息推进队列；改成先读 `closed` 也无法解决多调用者同时修改。队列又只借用调用方的文本，修改接收缓冲就改掉了已接收消息。断言复现这两个错误，不执行悬空访问，也不用故意死锁来证明有风险。
 
 ```cpp
-#include <algorithm>
 #include <cassert>
-#include <cstddef>
+#include <string>
+#include <string_view>
 #include <vector>
 
-namespace bad {
-std::size_t Count(const std::vector<int>& a, int b) {
-    std::size_t n = 0;
-    for (int x : a) {
-        if (x <= b) {
-            ++n;
-        }
-    }
-    return n;
-}
+struct Inbox {
+    bool closed = false;
+    std::vector<std::string_view> pending;
+};
+
+bool Submit(Inbox& inbox, std::string_view text)
+{
+    inbox.pending.push_back(text);
+    return !inbox.closed;
 }
 
-namespace good {
-std::size_t CountExpired(const std::vector<int>& deadlines_ms, int now_ms) {
-    return static_cast<std::size_t>(std::count_if(
-        deadlines_ms.begin(), deadlines_ms.end(),
-        [now_ms](int deadline_ms) { return deadline_ms <= now_ms; }));
-}
-}
+int main()
+{
+    std::string incoming = "first";
+    Inbox open;
+    assert(Submit(open, incoming));
+    incoming[0] = 'F';
+    assert(open.pending.front() == "First");  // 借用的接收缓冲改变了队列内容。
 
-int main() {
-    const std::vector<int> deadlines{8, 10, 12};
-    assert(good::CountExpired(deadlines, 10) == 2);
-    assert(good::CountExpired({}, 10) == 0);
-    for (int now = 7; now <= 13; ++now) {
-        assert(bad::Count(deadlines, now) == good::CountExpired(deadlines, now));
-    }
+    Inbox closed;
+    closed.closed = true;
+    const auto before = closed.pending.size();
+    assert(!Submit(closed, incoming));
+    assert(closed.pending.size() == before + 1);  // 拒绝却改变了状态。
 }
 ```
 
-## 2. RAII 与回调重入
+<a id="owned-state"></a>
+## 好例：一处提交，解锁后通知，延迟消费持有值
 
-`std::unique_lock` 管理异常退出，但回调前仍需显式解锁；作用域管理不能自动推断业务所需的解锁位置。约定其他状态访问受同一锁保护，回调有效并同步执行。本检查只覆盖同步重入，不是并发正确性证明；异步逃逸另核捕获与对象寿命。
+- **状态归组件**：关闭标记、队列及保护它们的锁不外借，检查和入队在同一临界区。在锁内成功入队就是提交点；被拒时不改队列，也不通知。
+- **同步通知能重入**：通知在锁外执行，可以读快照或关闭组件。通知拿到本次消息的借用视图（只在通知内有效），而不借用可能重新分配的队列内部存储；重入读到的是当时状态，不是历史快照。本例若回调抛出则向调用方传播，已提交消息不回滚；调用方不能把通知异常当作拒绝重试。
+- **延迟工作要自持**：调用者在通知期间复制文本进任务闭包；任务不捕获 `Inbox`、输入视图或回调的局部引用。这里把一次延迟执行写在调用点就够，不引入调度框架。若消费确实在通知返回前完成，才直接借用。
 
 ```cpp
 #include <cassert>
 #include <functional>
 #include <mutex>
-
-namespace bad {
-void Publish(std::mutex& mutex, bool& ready, const std::function<void()>& callback) {
-    std::unique_lock<std::mutex> lock(mutex);
-    // 修改状态。
-    ready = true;
-    // 释放锁。
-    lock.unlock();
-    // 调用回调。
-    callback();
-}
-}
-
-namespace good {
-void Publish(std::mutex& mutex, bool& ready, const std::function<void()>& callback) {
-    std::unique_lock<std::mutex> lock(mutex);
-    ready = true;
-    // 回调可能重新获取同一把锁，必须在解锁后调用。
-    lock.unlock();
-    callback();
-}
-}
-
-int main() {
-    std::mutex mutex;
-    bool ready = false;
-    int called = 0;
-    const auto callback = [&] {
-        std::lock_guard<std::mutex> lock(mutex);
-        assert(ready);
-        ++called;
-    };
-    bad::Publish(mutex, ready, callback);
-    good::Publish(mutex, ready, callback);
-    assert(called == 2);
-}
-```
-
-## 3. enum class 表达模式
-
-新接口可用 `enum class` 让调用点的模式有名字；不要用任意字符串替换布尔值而引入拼写错误。已经发布的布尔接口保留兼容；`SetEnabled(bool)` 这类明确属性无需枚举。例子仅接收声明的枚举值，外部整数转枚举必须另做校验。
-
-```cpp
-#include <cassert>
 #include <string>
+#include <string_view>
+#include <vector>
 
-namespace bad {
-std::string FormatName(const std::string& given, const std::string& family,
-                       bool family_first) {
-    return family_first ? family + ", " + given : given + " " + family;
-}
+class Inbox {
+public:
+    enum class SubmitResult { Accepted, Closed };
+
+    SubmitResult Submit(std::string_view text, const std::function<void(std::string_view)>& on_accepted)
+    {
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            if (closed_) {
+                return SubmitResult::Closed;
+            }
+            pending_.emplace_back(text);
+        }
+        // 通知可能再次进入 Inbox；临界区到这里已经结束。
+        on_accepted(text);
+        return SubmitResult::Accepted;
+    }
+
+    void Close()
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        closed_ = true;
+    }
+
+    std::vector<std::string> Snapshot() const
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return pending_;
+    }
+
+private:
+    mutable std::mutex mutex_;
+    bool closed_ = false;
+    std::vector<std::string> pending_;
+};
+
+void CheckReentrantClose()
+{
+    Inbox inbox;
+    int notifications = 0;
+    const auto on_accepted = [&](std::string_view received) {
+        ++notifications;
+        assert(received == "first");
+        assert(inbox.Snapshot() == std::vector<std::string>{"first"});
+        inbox.Close();
+    };
+    const auto accepted = inbox.Submit("first", on_accepted);
+    assert(accepted == Inbox::SubmitResult::Accepted);
+    assert(notifications == 1);
+
+    const auto before = inbox.Snapshot();
+    const auto rejected = inbox.Submit("second", on_accepted);
+    assert(rejected == Inbox::SubmitResult::Closed);
+    assert(inbox.Snapshot() == before);
+    assert(notifications == 1);
 }
 
-namespace good {
-enum class NameOrder { GivenFirst, FamilyFirst };
-
-std::string FormatName(const std::string& given, const std::string& family,
-                       NameOrder order) {
-    return order == NameOrder::FamilyFirst
-        ? family + ", " + given : given + " " + family;
+void CheckDeferredCopy()
+{
+    std::function<std::string()> consume_later;
+    {
+        Inbox inbox;
+        std::string incoming = "first";
+        const auto accepted = inbox.Submit(incoming, [&](std::string_view received) {
+            consume_later = [text = std::string(received)] { return text; };
+        });
+        assert(accepted == Inbox::SubmitResult::Accepted);
+        assert(consume_later);
+        incoming[0] = 'F';
+        assert(inbox.Snapshot() == std::vector<std::string>{"first"});
+        assert(consume_later() == "first");  // 输入仍活着，但内容已变。
+    }
+    assert(consume_later() == "first");  // 输入与组件均已销毁。
 }
-}
 
-int main() {
-    using good::NameOrder;
-    assert(good::FormatName("Ada", "Lovelace", NameOrder::FamilyFirst)
-           == "Lovelace, Ada");
-    assert(good::FormatName("Ada", "Lovelace", NameOrder::GivenFirst)
-           == bad::FormatName("Ada", "Lovelace", false));
-    assert(good::FormatName("", "", NameOrder::FamilyFirst)
-           == bad::FormatName("", "", true));
+int main()
+{
+    CheckReentrantClose();
+    CheckDeferredCopy();
 }
 ```
 
-在仓库根执行 `python3 -I standards/cpp/examples/check_examples.py`，直接提取本文件三个代码块编译并运行断言。需要 g++ 和 Python 3；不自动安装。样本断言不等于全域等价证明。
+在工具箱根运行 `python3 -I standards/cpp/examples/check_examples.py`。需要 Python 3.7+、PATH 中的 g++（支持 C++17、`-pthread`）及可写、可执行的临时目录（尊重 `TMPDIR`）；不自动安装。重入由同步调用实测，任务仅验证延迟执行的寿命边界，不声称已验证并发调度、对象并发销毁或性能。

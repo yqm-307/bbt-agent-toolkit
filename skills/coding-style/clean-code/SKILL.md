@@ -3,45 +3,25 @@ name: clean-code
 description: "Use when 编写、审查或重构代码，判断命名、职责、抽象与可读性；C++ 风格也从这里进入。"
 related_skills: []
 ---
-# Clean Code：显式机制，克制抽象
+# Clean Code
 
-用于编写、审查或重构代码的按需入口；规范正文在 [standards](../../../standards/README.md)，本页只保留操作方法。
+编写、审查或重构涉及结构取舍的代码时使用。先取目标、授权范围、涉及的真实调用方、已有契约与语言约束；查清当前结果、副作用和资源由谁负责，再只读命中的条文。目标仓约定优先。
 
-## 输入与边界
+- 对象状态与文件职责 → [对象状态](../../../standards/general/design.md#object-state)
+- 接口或工厂值不值得提 → [抽象](../../../standards/general/design.md#abstraction)
+- dispatcher 怎么收编 → [注册与分发](../../../standards/general/design.md#registration)
+- 重复实现与局部变更 → [单实现](../../../standards/general/design.md#single-implementation)
+- 够用方案与删改范围 → [最小变更](../../../standards/general/design.md#minimal-change)
+- 名称与副作用 → [动词](../../../standards/general/naming.md#function-verbs)
+- 契约注释 → [声明处](../../../standards/general/documentation.md#public-contract)
+- 等待、取消与关闭 → [完成仲裁](../../../standards/general/ownership-and-concurrency.md#completion)、[关闭](../../../standards/general/ownership-and-concurrency.md#shutdown)
+- 状态与解析 → [合法分支](../../../standards/general/taste/01-data-and-state.md#representation)、[边界解析](../../../standards/general/taste/01-data-and-state.md#parsing)
+- 默认值与兼容 → [默认](../../../standards/general/taste/03-interfaces-and-contracts.md#defaults)、[迁移](../../../standards/general/taste/03-interfaces-and-contracts.md#evolution)
+- 准入与部分失败 → [准入](../../../standards/general/taste/04-failure-and-errors.md#admission)、[重试](../../../standards/general/taste/04-failure-and-errors.md#retry)
+- 表达层次与行为保持 → [局部推理](../../../standards/general/taste/06-readability.md#local-reasoning)、[行为保持](../../../standards/general/taste/06-readability.md#preserve-behavior)
+- C++ 语义写法 → [所有权](../../../standards/cpp/style.md#ownership)、[状态与契约](../../../standards/cpp/style.md#state-and-contracts)、[回调](../../../standards/cpp/style.md#callbacks)、[错误](../../../standards/cpp/style.md#errors)、[头文件](../../../standards/cpp/style.md#headers)
+- C++ 模板、ODR、静态析构、宏与构建排错 → [进阶](../../../standards/cpp/advanced.md)
 
-输入：目标、授权范围、目标代码与必要调用方、既有契约、语言及构建约束。先读真实调用关系，缺关键事实先查证，无法取得则说明限制，不猜测实现。
+修改给最小 diff、关键取舍和实际检查；审查给「位置 — 依据/影响 — 最小修法」，不擅改。纯排版和纯性能测量不触发；不接管架构选型或项目门禁，缺事实标未验证。
 
-- 适用优先级、行为保持与不可省的边界见 [代码品位](../../../standards/general/code-taste.md)；目标仓规则优先，审查不自动修改。
-- 纯文档排版、单纯性能测量不触发；性能重构或架构取舍中的局部代码设计可参考本入口，但不接管完整架构选型、审查门禁、生产操作或测试流程。
-
-## 最小流程
-
-1. 说清本次操作、不变量、失败行为与所有权；复杂时先检查职责是否多承担了不必要的承诺。
-2. 按下表读命中材料；C++ 编写/审查/重构先读 C++ 默认写法，再读实际涉及的分支，不全量预载。
-3. 优先已有能力与直接实现；只有稳定语义、必要控制与总理解成本都站得住才抽象。没有具体问题就保持原样；减少承诺须确认消费者与授权，不靠删需求获得“简单”。
-4. 验证与声明匹配：行为保持型重构核对求值、错误与副作用；实现改动用项目已有局部检查。非平凡逻辑至少一个小型可运行检查，按风险扩大；简单一行或纯措辞不机械加测试。缺工具不自动安装，未执行标未验证。
-
-## 按需阅读
-
-| 命中场景 | 读取材料 |
-|---|---|
-| 职责过宽、重复、接口/工厂/策略层是否值得 | [职责与抽象](../../../standards/general/code-taste.md) |
-| 命名、单位、调用点、函数边界或注释 | [命名](../../../standards/general/naming.md)与[注释](../../../standards/general/documentation.md)，需要对照再读[通用正反例](../../../standards/cpp/examples/examples.md) |
-| C++ 编写、审查或重构 | **先读** [C++ 默认写法](../../../standards/cpp/style.md)；命名/格式细节见[命名与文件](../../../standards/general/naming.md) |
-| C++ 工厂、复制/移动、参数、资源、回调或错误 | [所有权与生命周期](../../../standards/cpp/style.md) |
-| C++ 共享状态、锁、等待、线程局部或静态对象 | [并发与异步](../../../standards/general/ownership-and-concurrency.md) |
-| C++ 头文件、模板、特性或构建兼容 | [头文件与构建](../../../standards/cpp/style.md) |
-| C++ 算法、捕获、RAII、枚举需要可运行对照 | [C++ 实现示例](../../../standards/cpp/examples/readability-examples.md) |
-| 核对 Google 采纳边界或维护规范 | [来源与审查条件](../../../standards/cpp/style.md) |
-| "最简方案""够用为止"或克制过度建设 | [最小变更与克制建设](../../../standards/general/code-taste.md) |
-| 数据表示、模块边界、接口契约、失败与错误、演进与删除、可读性取舍等不分语言的设计判断 | [设计品味总纲](../../../standards/general/taste/00-overview.md)，按其导读再读对应一篇 |
-
-## 输出与完成
-
-修改：最小 diff、关键取舍、真实检查与未覆盖项。审查：`位置 — 依据/影响 — 最小修法`；区别缺陷、待验证风险和风格建议，不以偏好阻断。发现行为不明先追调用方，不把静态猜测写成实测。
-
-完成前确认：名字匹配行为，职责与控制流清楚，错误/资源/异步边界可靠，必要注释保留，验证覆盖声明。伪代码不编译，教学样例通过也不证明真实系统并发与性能。
-
-## 工具
-
-可选示例检查：从工具箱根运行 `python3 -I standards/cpp/examples/check_examples.py`。需 Python 3.6+、PATH 中的 g++（C++17、`-pthread`）和允许编译/执行的临时目录（尊重 `TMPDIR`）；缺依赖报告阻塞，不自动安装。纯阅读不需要编译工具。依赖获取渠道：Python https://www.python.org/downloads/ ，GCC https://gcc.gnu.org/install/binaries.html 。安装、提权或联网须另获授权。
+可选示例检查：从工具箱根运行 `python3 -I standards/cpp/examples/check_examples.py`，需 Python 3 与支持 C++17 的 g++。
