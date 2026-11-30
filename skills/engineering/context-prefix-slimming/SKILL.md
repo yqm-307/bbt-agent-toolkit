@@ -5,7 +5,7 @@ description: "Use when 要降低 agent 每次请求的固定 token 成本（常�
 
 # Context Prefix Slimming — 常驻前缀瘦身
 
-降低 agent **每次请求都要重发**的那部分体积。
+降低 agent **每次请求都要重发**的那部分体积。文中命令与模块是 Hermes 专属入口，方法本身与宿主无关（见文末「适用前提与验证状态」）。
 
 ## 先分清两种成本
 
@@ -25,10 +25,12 @@ description: "Use when 要降低 agent 每次请求的固定 token 成本（常�
 先测量，再构思方案。真实分布里最大的项往往不是显眼的执行逻辑，而是 schema 里内嵌的说明性文本。
 
 ```bash
-hermes -p <profile> prompt-size
+hermes -p <profile> prompt-size                    # 离线测量，不调 API
+hermes -p <profile> prompt-size --json             # 完整 JSON，供程序化排序
+hermes -p <profile> prompt-size --platform webui   # 模拟其他平台的前缀
 ```
 
-输出给出系统提示词总量、各块体积（skills index / memory / user profile）、工具 schema 总量、按 toolset 的工具体积排序。要按**单项工具**排序时，用装配函数直接量：
+输出给出：系统提示词总量、各块体积（skills index / memory / user profile）、stable / context / volatile 三层划分、工具 schema 总量与按 toolset 排序、每个技能的磁盘读取成本与常驻索引成本。要按**单项工具**排序时，用装配函数直接量：
 
 ```python
 import json, model_tools
@@ -41,6 +43,10 @@ for size, name in rows[:10]:
 
 固定口径：**紧凑分隔符**（`separators=(",", ":")`）。默认 `json.dumps` 会多出大量空白，混用两种口径会得出矛盾结论。
 
+原始工具池取决于探测进程的插件加载状态：不同解释器可能加载不同插件，单项工具排序会因此冲突。单项结论须注明探测上下文，并与 prompt-size 的 toolset 总量交叉核对。
+
+量完先归类增长来源。如果增长主要来自会话历史，先分开统计摘要和仅清理：按实际执行路径区分，用处理前后的 token 衡量减量，用耗时衡量等待。消息条数不变不等于没做清理；没有逐请求缓存命中或计费数据，就不下缓存或费用结论。
+
 ### 2. 查现成开关，再考虑改源码
 
 Hermes 通常已有对应机制。先 `grep` 配置默认值与装配函数，确认开关存在与否，再决定要不要动代码。
@@ -50,6 +56,7 @@ Hermes 通常已有对应机制。先 `grep` 配置默认值与装配函数，�
 | 不内嵌工具目录 | `tools.tool_search.listing: off` |
 | 减少常驻工具 | `tools.tool_search.defer: [...]` |
 | 技能类别降级为仅名称 | `agent.coding_context: focus`（有平台/上下文门槛，见步骤 6） |
+| 隐藏上下文引擎注入的 schema（如 lcm_*） | `agent.disabled_toolsets` 移除 `context_engine`（整体替换；有 auto-add 坑与行为代价，见配置语义坑） |
 | 单次输出上限 | `char_limit`、结果落盘阈值 |
 
 配置写入走 CLI，不要手改受保护的配置文件：
@@ -77,14 +84,14 @@ def measure(**overrides):
 
 ### 4. 验证可达性，不是"工具还在"
 
-工具被延迟后，模型只能靠检索找到它。按名逐个探测，不要只看注册表：
+工具被延迟后，模型只能靠检索找到它。先比对注册集合（raw defs 的名字集），再按名逐个探测可达性：query 必须是工具名本身，不要用自然语言描述——v0.23.5 实测 cronjob_manage 用描述 query 零命中、按名命中；把未注册工具说成「注册了但检索不到」是误判。
 
 ```python
 d = json.loads(model_tools.handle_function_call("tool_search", {"queries": [name]}, task_id=None))
 hits = [h for r in d.get("results", []) for h in r.get("matches", [])]
 ```
 
-未命中项必须区分两种原因：
+`matches` 是工具名字符串列表，直接比对名字即可。未命中项必须区分两种原因：
 
 - **真回归**：工具已注册但检索不到 → 必须修或回滚
 - **本来就没注册**：当前环境没有该能力 → 不算回归，写清即可
@@ -107,13 +114,15 @@ con.execute("select role, tool_name, tool_calls from messages order by rowid")
 
 ### 6. 注意机制门槛
 
-现成开关可能带前置条件，配置写了也可能不生效。例：技能索引降级要求 `agent.coding_context: focus` **且** `is_coding=true`，而 WebUI 平台实测 `is_coding=false`。改动前先跑一次解析函数确认实际取值：
+现成开关可能带前置条件，配置写了也可能不生效。例：技能索引降级要求 `agent.coding_context: focus` **且** `is_coding=true`。v0.23.5 实测：webui 平台 `is_coding=False`，cli/tui 为 `True`——同一份配置在不同平台结果不同。改动前先跑一次解析函数确认实际取值：
 
 ```python
 from agent.coding_context import resolve_runtime_mode
 m = resolve_runtime_mode(platform="webui", cwd=None)
 print(m.is_coding, m.config_mode)   # 两个都为真才生效
 ```
+
+也可以用 `prompt-size --platform <平台>` 直接对比不同平台的前缀体积。
 
 ### 7. 记录并留回滚
 
@@ -126,7 +135,31 @@ print(m.is_coding, m.config_mode)   # 两个都为真才生效
 
 - **`defer` 是整体替换，不是追加**。写入时必须把默认清单全部带上，否则静默丢失原有延迟项。改前先读出 `effective_defer_tools` 并完整合并。
 - 关闭 `listing` 后，模型需要先检索一次才能看到延迟工具名；常用工具保持常驻，别一起延迟。
-- 收益随延迟池大小变化：同一开关在 130 项延迟池上省 10,637 字符，在 55 项上只省 4,450。报告要注明当次延迟池规模。
+- 收益随延迟池大小变化：2026-10 实测，同一开关在 130 项延迟池上省 10,637 字符，在 55 项上只省 4,450。报告要注明当次延迟池规模。
+- **部分 schema 在装配后注入，绕过 defer**：上下文引擎工具以 `enabled_toolsets` 含 `context_engine` 为门槛（`agent/agent_init.py` `_inject_context_engine_tools`）。隐藏走 `agent.disabled_toolsets`（全局抑制、最后生效，`hermes_cli/tools_config.py` `_get_platform_tools`）；`hermes tools disable context_engine` 对非默认引擎会被无条件加回。代价：agent 失去这些主动记忆检索工具。v0.23.5 离线验证了引擎仍可初始化，未验证完整压缩或摄取流程；若任务依赖主动检索，不把隐藏当作等价瘦身。
+- **前缀改动会使 prompt 缓存失效**。工具集与系统提示词是缓存前缀的一部分：改动后旧缓存作废，在活跃会话中途切换还会破坏后续命中。收益要在缓存重建后核算；没有计费数据不下费用结论。
+
+## 经验与教训
+
+真实优化与评测提炼的正面打法（反面清单见下节「反模式」）。脱敏案例的完整思路与步骤见 [references/cases.md](references/cases.md)。
+
+- **先找杠杆再动手**：两轮源码级微改动收效甚微，换现成配置开关后是数量级突破。动手前问两句：这是真凶吗？有现成开关吗？
+- **体积收益 ≠ 费用收益**：缓存命中率是中间变量，前缀改动可能省了字符、丢了命中，账单不降反升。
+- **约束封死有效路径就上报**：平台门槛让开关不生效时，请用户在「改源码 / 换目标 / 接受现状」间裁决，不硬做边角项。
+- **测量口径决定结论**：字符/字节/token 分开标；消息条数 ≠ 上下文体积；探测进程插件池 ≠ live 会话。
+- **方法给出 ≠ 方法执行**：可达性必须按名探测 + 注册核查；描述性 query 会制造假回归。
+
+## 怎么评估收益
+
+指标分三层：体积 → 行为 → 成本，缺哪层数据就不下哪层结论。采集命令、公式、缓存口径与报告模板见 [references/metrics.md](references/metrics.md)。
+
+| 层 | 核心指标 | 判定 |
+|---|---|---|
+| 体积 | 常驻前缀字符数（紧凑口径）、各块占比、A/B 差值 | 收益 < 真凶 1/10 → 停手找真凶 |
+| 行为 | 可见/延迟工具数、已注册项按名可达率、新会话检索→调用成功率 | 可达率 100%；真回归 → 修或回滚 |
+| 成本 | 每请求输入 token、缓存命中率、账单 | 缓存重建后再比；无计费数据不下费用结论 |
+
+统计纪律：一次一个变量；注明延迟池规模与探测上下文；n=1 是方向证据不是稳定结论；字符→token 只是量级粗估，精确值以提供商 usage 为准。
 
 ## 反模式
 
@@ -142,9 +175,9 @@ print(m.is_coding, m.config_mode)   # 两个都为真才生效
 
 用户判断进展的标准是**有没有可用的东西落地**，不是验证做得多细。交付「一个能用的改动 + 前后数据 + 回滚命令」，不是「方向清单 + 验证报告」。
 
-## 迁移适配说明（适用前提）
+## 适用前提与验证状态
 
-- 本 skill 仅适用于 Hermes Agent 宿主：文中 `hermes -p <profile> prompt-size`、`config set/get`、`-z` 单次模式，以及 Python 中的 `model_tools`、`tools.tool_search`、`agent.coding_context` 均为 Hermes 内部命令与模块，不是公共稳定接口；各配置键（`tools.tool_search.*`、`agent.coding_context`）亦同。
-- 这些命令和模块在哪个 Hermes 版本可用尚未核实，本次迁移未运行。使用前先用 `hermes --help` 与 `hermes -p <profile> prompt-size --help` 确认命令存在，并在 Hermes 源码检出或其虚拟环境的 Python 中确认模块可导入；缺失则以所用宿主的等价手段测量常驻前缀，方法（先量、一次改一项、同条件 A/B、新会话实测）不变。
-- 其他宿主没有这些入口，不承诺可直接执行。
+- 本 skill 的命令与模块仅适用于 Hermes Agent 宿主：`hermes -p <profile> prompt-size`、`config set/get`、`-z` 单次模式，以及 Python 中的 `model_tools`、`tools.tool_search`、`agent.coding_context` 均为 Hermes 内部命令与模块，不是公共稳定接口；各配置键（`tools.tool_search.*`、`agent.coding_context`）亦同。其他宿主没有这些入口，用等价手段测量常驻前缀，方法（先量、一次改一项、同条件 A/B、新会话实测）不变。
+- 已在 Hermes v0.23.5（2026-11-30）实测：上述命令入口存在；单项工具排序、A/B 装配、可达性探测三段 Python 片段实际运行通过；步骤 6 的门槛取值为该版本实测。未验证：其他 Hermes 版本、其他宿主、步骤 5 的完整端到端流程。
+- 换机或换版本先确认：用 `hermes --help` 与 `hermes -p <profile> prompt-size --help` 确认命令存在；模块导入与调用类探测（handle_function_call）都要用 `hermes --print-runtime-command` 给出的运行时命令（不要猜 venv 路径，也不要用安装目录 venv python 直接调——可能触发重拉 bootstrap 丢失依赖），在该解释器里确认模块可导入。
 - 临时 profile 会复制凭据文件：只在用户授权下创建，验证后删除。
