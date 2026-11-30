@@ -8,8 +8,6 @@ related_skills: [mwc-bad-case, mwc-reflect]
 
 用户总在为同一类错误纠正 agent 时，修仓库而不是修下一句提示词。假设每个贡献者都是只看过自己打开的文件、照抄最近的例子、走能编译通过的最短路径的 agent；让一个从单个文件看起来正确的改动，对整个仓库也正确。
 
-改编自 pstack `/correct`（MIT，Copyright (c) 2026 Lauren Tan，许可全文见 [pstack-LICENSE.txt](pstack-LICENSE.txt)，[来源](https://github.com/cursor/plugins/tree/ca782ed8b3c2c521cead8e1720d55c3a5dbf2347/pstack)）。
-
 ## 1. 找错误类
 
 范围是用户点名的仓库。用户点名了具体错误就从它开始；没点名就从历史里找。读：
