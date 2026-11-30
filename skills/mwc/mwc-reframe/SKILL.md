@@ -8,8 +8,6 @@ related_skills: [mwc-sharpen]
 
 说不出要做的东西叫什么，就没法向 agent 讲清要什么。教用户这件事在专家口中的叫法，再从在别的名字下解决过同类问题的邻近领域借词，最后用这些词重写用户的描述。只换说法，不做任务。
 
-改编自 pstack `/reframe`（MIT，Copyright (c) 2026 Lauren Tan，许可全文见 [pstack-LICENSE.txt](pstack-LICENSE.txt)，[来源](https://github.com/cursor/plugins/tree/9e278fe4d4ecd8bfe98b1b79bf4be662efb338cc/pstack)）。
-
 ## 从哪开始
 
 读用户的原话和相关的文件、代码，不从摘要或自己的转述出发。
@@ -38,7 +36,7 @@ related_skills: [mwc-sharpen]
 
 ## 适配与验证
 
-- 适用宿主：能读本地文件、能抓取网页的 agent 宿主；Hermes 可用 `/mwc-reframe`，其他宿主按 skill 名调用。上游用 `disable-model-invocation` 限定只在手动输入时运行，本版未沿用该字段，靠 description 限定触发场景。
+- 适用宿主：能读本地文件、能抓取网页的 agent 宿主；Hermes 可用 `/mwc-reframe`，其他宿主按 skill 名调用。
 - 前置条件：联网和网页抓取或浏览器工具。不能联网时引用无法核实，按规则全部删去并说明原因，术语和改写照常给出。
 - 纯提示词，无脚本。
 - 已验证：在 Hermes 子代理上对一个案例实跑一次，输出符合判别与四步要求，抽查的保留引用用法属实。
