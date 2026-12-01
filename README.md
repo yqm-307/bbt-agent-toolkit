@@ -32,7 +32,7 @@ bbt-agent-toolkit/
 | `engineering` | `context-prefix-slimming`、`git-worktree-ops` |
 | `knowledge` | `decision-matrix` |
 | `workflow` | `chinese-documentation`、`harness-neutral-agent-prompts`、`pipeline-operations`、`skill-creator`、`swarm-mode` |
-| `mwc` | `mwc-bad-case`、`mwc-bro`、`mwc-chat-end`、`mwc-correct`、`mwc-in-your-own-words`、`mwc-loop-design`、`mwc-paradigm-check`、`mwc-prompt-clean`、`mwc-recall`、`mwc-reflect`、`mwc-reframe`、`mwc-sharpen`、`mwc-teach`、`mwc-try-unblock`、`mwc-what-happened` |
+| `mwc` | `mwc-bad-case`、`mwc-brief`、`mwc-bro`、`mwc-chat-end`、`mwc-correct`、`mwc-in-your-own-words`、`mwc-loop-design`、`mwc-paradigm-check`、`mwc-prompt-clean`、`mwc-recall`、`mwc-reflect`、`mwc-reframe`、`mwc-sharpen`、`mwc-teach`、`mwc-try-unblock`、`mwc-what-happened` |
 
 分类仅用于导航，不改变 skill 名称。`mwc` 域收指令式快速指令，`workflow` 域收流程式编排与工作方法；判据与边界见 [AGENTS.md](AGENTS.md) §2。
 
@@ -52,6 +52,7 @@ bbt-agent-toolkit/
 - `mwc-loop-design`：`tests/test_check_loop.py` 在仓库内及独立目录实跑通过（各 11 项）；检查不可执行的 Loop DSL 语法、节点/边引用、可达性、并发 join 和每个环的退出/阻塞条件，覆盖空输入拒绝及局部子环漏检回归。未验证真实 DAG/OMH 适配器、模型生成质量与多宿主触发。
 - `mwc-paradigm-check`：纯提示词方法，含 11 条判定场景与 3 条评测用例（输入可复建，见 [evals/README.md](skills/mwc/mwc-paradigm-check/evals/README.md)）。已执行：omh skill-eval 六宿主检查（源仓直评 hermes loads；`~/.claude/skills`、`~/.agents/skills` 平铺安装模拟其余 5 宿主 loads，0 degraded、0 静态发现，命令可复跑）；skill-creator 评测 iteration-1 在 Hermes 子代理实跑 3 用例×带/不带 skill：通过率 91.7% vs 78.3%、平均耗时 42.5s vs 76.5s（n=1、小 fixture，非稳定提速结论；原始运行数据按仓规不入库）；frontmatter/相对链接检查、prompt-health reference_errors=0。据评测与独立审查补独立性条款、区分检查/修复授权、评测输入随包提供。未验证真实子代理派发全链路、大仓与弱模型效果。
 - `mwc-reframe`：纯提示词。在 Hermes 子代理（swe-2.1）上对一段「多人同图服务端、全量广播卡顿、想拆多机」的描述实跑一次：列出 3 个候选问题并选定 1 个，给出 11 个术语、2 个邻近领域（各写明类比失效处）和重写后的描述；保留 11 条已核实引用，删除 20 条（404、抓取失败或用法对不上）；另抽查 4 条保留引用，用法属实；耗时约 19 分钟，大部分花在找可核实的链接。未与不带 skill 的基线对比，未换模型或宿主实测。
+- `mwc-brief`：纯提示词。在 6 个 flash 级模型（deepseek-flash、deepseek-v4-flash、glm-5.3-flash、qwen3.8-flash、swe-2-flash 等）和 claude-haiku-5-5 上，用 [tests/scenarios.md](skills/mwc/mwc-brief/tests/scenarios.md) 前 4 个场景各跑 2 次，共迭代三版，每版 56 条输出，按规则检查并人工抽查。首版暴露三类问题：超过 350 字 39 条；把日期改写成「今天」「上个月」9 条；凭空补细节（如虚构改动文件数）。据此补入字数上限、日期照写、不补上下文没有的内容三条规则。终版：相对时间 0 条，抽查未再见编造，超过 350 字降到 19 条。各版都没有出现漏段、乱序、把没做的说成做了、示例数字串到别的主题。仍有约三分之一输出偏长，修复类场景最明显。未与不带 skill 的基线对比，未做盲评，场景 5 未跑，未在宿主真实会话中触发。原始运行数据按仓规不入库。
 - 无可执行入口的提示词类 skill（`chinese-documentation`、`harness-neutral-agent-prompts`、`mwc-bro`、`mwc-correct`、`mwc-in-your-own-words`、`mwc-recall`、`mwc-reflect`、`mwc-sharpen`、`mwc-teach`、`mwc-try-unblock`、`mwc-what-happened`、`test-case-design`）：已做 frontmatter 与相对链接检查，提示词效果未在宿主中实测。
 - [mm-disclosure 插件](plugins/hermes-agent/mm-disclosure/README.md)：离线单元测试 15 项通过；`hermes plugins doctor --ci` 通过（0.3.0，3 个 hook）。未验证宿主实际加载与新会话首轮注入，未对真实 Hindsight 服务端做端到端测试。
 - [custom-prompt-inject 插件](plugins/hermes-agent/custom-prompt-inject/README.md)：按 JSON 条件把自定义提示词注入 system prompt 或 user context；本地离线测试结果以组件 README 为准，未验证宿主实际加载与 WebUI/CLI/gateway 端到端送达。
