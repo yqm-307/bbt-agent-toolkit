@@ -76,22 +76,25 @@ class IssueLedger:
             self.issues[issue_id] = dict(json.loads(snapshot), issue_id=issue_id, observations=occurrences.get(issue_id, {}))
         self.announced = set(db.execute('SELECT issue_id, alert FROM announcements'))
 
-    def find_history(self, candidate, events):
-        occurrences = {e['occurrence'] for e in events.values()}
+    def find_history(self, candidate, events, *, exact_refs=False):
         refs = set(events)
         key = candidate['title'] + ' ' + candidate['summary']
         matches = []
         for issue in self.issues.values():
             if issue['category'] != candidate['category']:
                 continue
-            known_occurrences = {key for obs in issue['observations'].values() for key in obs}
             known_refs = {e['ref'] for obs in issue['observations'].values() for e in obs.values()}
-            overlap = len(occurrences & known_occurrences) + len(refs & known_refs)
+            ref_overlap = len(refs & known_refs)
+            if exact_refs:
+                if not ref_overlap:
+                    continue
+                matches.append((ref_overlap, 1.0, issue['issue_id'], issue))
+                continue
             similarity = max(SequenceMatcher(None, key, name, autojunk=False).ratio()
                              for name in issue['aliases'])
-            if overlap or similarity >= 0.24:
-                matches.append((overlap, similarity, issue['issue_id'], issue))
-        # ponytail: no semantic index; shortlist with original observations and literal overlap.
+            if ref_overlap or similarity >= 0.45:
+                matches.append((ref_overlap, similarity, issue['issue_id'], issue))
+        # ponytail: direct branches use exact refs; model branches retain bounded fuzzy recall.
         return [entry[-1] for entry in sorted(matches, reverse=True)[:8]]
 
     def display(self, issue):

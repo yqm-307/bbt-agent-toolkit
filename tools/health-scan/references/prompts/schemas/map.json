@@ -1,5 +1,5 @@
 {
- "$id": "map.v4",
+ "$id": "map.v6",
  "type": "object",
  "additionalProperties": false,
  "required": [
@@ -10,27 +10,40 @@
   "summary",
   "event_refs",
   "layer",
-  "deterministic",
-  "cost_note",
   "confidence",
-  "reason"
+  "reason",
+  "action",
+  "target",
+  "background",
+  "impact",
+  "benefit",
+  "side_effects",
+  "next_step",
+  "done_when"
  ],
  "properties": {
   "prompt_version": {
-   "const": "map.v4"
+   "const": "map.v6"
   },
   "cluster_id": {
    "type": "string"
   },
   "category": {
    "enum": [
-    "automation",
-    "pitfall",
+    "repeat_work",
+    "human_review",
+    "info_gap",
+    "ai_review",
     "external_solution",
     "external_news",
     "irrelevant",
     "insufficient"
    ]
+  },
+  "theme": {
+   "type": "string",
+   "minLength": 1,
+   "maxLength": 40
   },
   "title": {
    "type": "string",
@@ -59,20 +72,6 @@
     "none"
    ]
   },
-  "deterministic": {
-   "enum": [
-    "yes",
-    "partial",
-    "no"
-   ]
-  },
-  "cost_note": {
-   "type": [
-    "string",
-    "null"
-   ],
-   "maxLength": 40
-  },
   "confidence": {
    "enum": [
     "high",
@@ -83,6 +82,44 @@
   "reason": {
    "type": "string",
    "maxLength": 60
+  },
+  "action": {
+   "type": "string",
+   "maxLength": 60
+  },
+  "target": {
+   "type": "string",
+   "maxLength": 60
+  },
+  "background": {
+   "type": "string",
+   "minLength": 1,
+   "maxLength": 160
+  },
+  "impact": {
+   "type": "string",
+   "minLength": 1,
+   "maxLength": 160
+  },
+  "benefit": {
+   "type": "string",
+   "minLength": 1,
+   "maxLength": 120
+  },
+  "side_effects": {
+   "type": "string",
+   "minLength": 1,
+   "maxLength": 120
+  },
+  "next_step": {
+   "type": "string",
+   "minLength": 1,
+   "maxLength": 120
+  },
+  "done_when": {
+   "type": "string",
+   "minLength": 1,
+   "maxLength": 120
   }
  }
 }

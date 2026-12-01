@@ -1,0 +1,28 @@
+{
+  "$id": "trace.v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["prompt_version", "session_id", "task", "outcome", "interventions"],
+  "properties": {
+    "prompt_version": {"const": "trace.v2"},
+    "session_id": {"type": "string"},
+    "task": {"type": "string", "maxLength": 60},
+    "outcome": {"enum": ["done", "partial", "abandoned", "unclear"]},
+    "interventions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["msg_id", "what", "missing_info", "land_as", "landing", "generalizable"],
+        "properties": {
+          "msg_id": {"type": "integer"},
+          "what": {"type": "string", "maxLength": 60},
+          "missing_info": {"type": "string", "maxLength": 80},
+          "land_as": {"enum": ["rule", "prompt", "skill", "lint", "config", "none"]},
+          "landing": {"type": "string", "maxLength": 40},
+          "generalizable": {"type": "boolean"}
+        }
+      }
+    }
+  }
+}
