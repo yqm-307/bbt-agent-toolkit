@@ -1,10 +1,10 @@
 {
- "$id": "group.v2",
+ "$id": "group.v3",
  "type": "object",
  "additionalProperties": false,
  "required": ["prompt_version", "groups"],
  "properties": {
-  "prompt_version": {"const": "group.v2"},
+  "prompt_version": {"const": "group.v3"},
   "groups": {
    "type": "array",
    "items": {
@@ -13,7 +13,7 @@
     "required": ["label", "ids"],
     "properties": {
      "label": {"type": "string", "maxLength": 20},
-     "ids": {"type": "array", "items": {"type": "string"}, "minItems": 2}
+     "ids": {"type": "array", "items": {"type": "string"}, "minItems": 1}
     }
    }
   }

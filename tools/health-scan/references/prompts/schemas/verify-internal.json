@@ -1,10 +1,10 @@
 {
-  "$id": "verify.v5",
+  "$id": "verify.v6",
   "type": "object",
   "additionalProperties": false,
   "required": ["prompt_version", "verdict", "independent_refs", "layer", "later_change", "why_not_higher", "suggestion", "false_positive_risk", "reason", "identity", "issue_id", "scope", "cause", "change"],
   "properties": {
-    "prompt_version": {"const": "verify.v5"},
+    "prompt_version": {"const": "verify.v6"},
     "verdict": {"enum": ["confirmed", "rejected", "insufficient"]},
     "independent_refs": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
     "layer": {"enum": ["architecture", "type", "lint_ci", "test", "doc", "script", "cron", "skill", "none"]},

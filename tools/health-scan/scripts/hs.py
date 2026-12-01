@@ -4,7 +4,8 @@
 leader（Opus 会话）按顺序调用子命令，每个子命令在 stdout 最后输出一行阶段回执 JSON
 （schemas/receipt.json）。所有数据源只读；文本在读取时脱敏（safe_text）。
 
-  hs.py collect [--days 7] [--run-dir DIR]
+  hs.py collect [--days 7] [--until YYYY-MM-DD] [--run-dir DIR]
+  hs.py trace
   hs.py cluster [--top 40]
   hs.py map
   hs.py rank
@@ -12,23 +13,28 @@ leader（Opus 会话）按顺序调用子命令，每个子命令在 stdout 最�
   hs.py sample [--n 3]
   hs.py render
 
-ponytail: MVP 只接 state.db 会话、git 提交和两个 GitHub releases 源；LCM、Hindsight、
-bad case、热榜/HN/Reddit 未接入，确认命中质量后再加。
+ponytail: Hindsight、LCM 摘要和 bad case 暂未接入；有可用结构化证据时再接。
 """
 import argparse
+from collections import Counter
 import concurrent.futures as cf
+from contextlib import closing
 import datetime as dt
 import hashlib
+from fnmatch import fnmatch
 import json
 import os
+from pathlib import Path
 import random
 import re
 import sqlite3
+from statistics import median
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import tomllib
 import urllib.error
 import urllib.request
 
@@ -49,8 +55,13 @@ MAP_PROMPT = 'map'
 VERIFY_PROMPT = 'verify-internal'
 EXTERNAL_VERIFY_PROMPT = 'verify-external'
 GROUP_PROMPT = 'group'
+TRACE_PROMPT = 'trace'
+TRACE_CONCURRENCY = 6
+TRACE_CHAR_LIMIT = 7000
 FIX_PROMPT = 'verify-fix'
 LEFTOVER_BATCH = 50  # 100 条一批实测 3/8 批超时
+GROUP_BATCH = 20  # 评审/批评/干预摘录更长：50 条一批实测 W1 5/8 批三个模型都超时
+VERIFY_PER_PATTERN = 3
 CONCURRENCY = 3
 CALL_TIMEOUT = 150
 MAX_TOKENS = 10000  # 实测核实阶段推理最多 5.6k，6000 离截断只剩约 230
@@ -136,6 +147,11 @@ INJECT_CUT = re.compile(r'\n?\[custom-prompt-inject\]|<omh-context>|<memory-cont
 OOB = re.compile(r'\[OUT-OF-BAND USER MESSAGE[^\]]*\]\s*(.*?)\s*\[/OUT-OF-BAND USER MESSAGE\]', re.S)
 CORRECTION = re.compile(r'不对|不是这|错了|又[是没忘出]|怎么又|别再|我说过|说了多少|重来|搞错|漏了|根本没|还是不|为什么没|不要再|没听'
                         r'|我的意思是|我是说|理解错|没明白|没太明白|误解|不是我要的|先停')
+CRITIQUE_KEY = re.compile(r'注释|命名|职责|抽象|重复|结构|坏味道|逐行|可读性|耦合|冗余|重构|封装|设计|接口|头文件|大文件|超大|实现分离|混乱|目录|文件夹|naming|responsib|abstrac|duplicat|smell', re.I)
+CRITIQUE_CUE = re.compile(r'为什么|是不是|不该|不要|太|不合理|没必要|必要性|应该|看不懂|不够|简化|混乱|不规整|过度|过细|零散|多余|冗长|啰嗦')
+CRITIQUE_NOISE = re.compile(r'evidence|api_calls|GITHUB_ENV|instead of merely|```', re.I)
+QUESTION = re.compile(r'[？?]\s*$|^(为什么|怎么|是不是|能不能|有没有|什么|啥)')
+DELIVERY_GAP = re.compile(r'(落地|改动|修改|提交|部署|合并).{0,12}(哪个|哪条|什么).{0,12}(分支|仓库|目录|位置|路径|环境)')
 TRIVIAL_CMD = {'ls', 'cat', 'cd', 'pwd', 'echo', 'grep', 'rg', 'find', 'head', 'tail', 'sed', 'wc', 'mkdir',
                'python3', 'python', 'sleep', 'true', 'test', 'which', 'date', 'git status', 'git diff', 'git log'}
 
@@ -193,44 +209,84 @@ def list_repos():
     return mine
 
 
-def collect(args):
-    d = run_dir(args)
-    since = time.time() - args.days * 86400
-    events, intercepted, counts_src = [], 0, {}
-    con = sqlite3.connect(f'file:{STATE_DB}?mode=ro', uri=True)
+class SourceBatch:
+    def __init__(self, source):
+        self.source = source
+        self.events = []
+        self.intercepted = self.failed = 0
+
+    def add(self, kind, ref, session, scope, text, limit, *, subject=None, ts=None, date=None, **fields):
+        values = (session, scope, subject, *fields.values(), *fields.get('paths', []))
+        excerpt = safe_text(text, limit)
+        if excerpt is None or any(safe_text(v, len(v)) is None for v in values if isinstance(v, str)):
+            self.intercepted += 1
+            return
+        self.events.append(dict(ref=ref, source=self.source, kind=kind, session=session, scope=scope,
+                                subject=subject, date=date or local_date(ts), ts=ts, text=excerpt, **fields))
+
+    def fail(self, err):
+        self.failed += 1
+        print(f'WARN collect {self.source}: {type(err).__name__}', file=sys.stderr)
+
+
+def local_date(ts):
+    return dt.datetime.fromtimestamp(ts).date().isoformat()
+
+
+def collect_sessions(batch, cfg, repos, since, end):
+    with closing(sqlite3.connect(f'file:{STATE_DB}?mode=ro', uri=True)) as con:
+        return read_session_events(batch, con, since, end)
+
+
+def select_sessions(con, since, end):
     sessions = con.execute(
         "select id, coalesce(title,'') from sessions where parent_session_id is null "
         "and source in ('local', 'gui', 'tui') "  # 只看人参与的会话；tool/oneshot 是程序化探测
-        "and coalesce(last_activity_at, started_at) > ?", (since,)).fetchall()
-    n_sessions = 0
+        "and coalesce(last_activity_at, started_at) >= ? and started_at < ?", (since, end)).fetchall()
+    return [(sid, title) for sid, title in sessions if not any(m in title for m in SELF_MARKERS)]
+
+
+def get_review_hint(text):
+    if len(text) <= 500 and CRITIQUE_KEY.search(text) and CRITIQUE_CUE.search(text) and not CRITIQUE_NOISE.search(text):
+        return 'critique'
+    return 'correction' if CORRECTION.search(text) else None
+
+
+def read_session_events(batch, con, since, end):
+    titles = {}
     cmd_sessions = {}
     seen_text = set()
-    for sid, title in sessions:
-        if any(m in title for m in SELF_MARKERS):
-            continue
+    for sid, title in select_sessions(con, since, end):
         title = safe_text(title, 40) or ''
-        n_sessions += 1
+        titles[sid] = title
         # 子代理会话归到母会话：同一事件只算一次
         sids = [sid] + [r[0] for r in con.execute('select id from sessions where parent_session_id=?', (sid,))]
         for (mid, content, ts) in con.execute(
-                "select id, content, timestamp from messages where session_id=? and role='user' and timestamp>? order by timestamp",
-                (sid, since)):
+                "select id, content, timestamp from messages where session_id=? and role='user' and timestamp>=? and timestamp<? order by timestamp",
+                (sid, since, end)):
             text = clean_user_text(content)
             if not text or any(m in text for m in SELF_MARKERS) or (sid, text) in seen_text:
                 continue
             seen_text.add((sid, text))  # 同一会话里重复记录的同一条消息只算一次
-            s = safe_text(text, 600)
-            if s is None:
-                intercepted += 1
+            if safe_text(text, 600) is None:
+                batch.intercepted += 1
                 continue
-            kind = 'correction' if CORRECTION.search(text) else 'request'
-            events.append({'ref': ref_of('msg', mid), 'source': 'session', 'kind': kind, 'session': sid,
-                           'title': title, 'msg_id': mid, 'ts': ts,
-                           'date': dt.datetime.fromtimestamp(ts).strftime('%Y-%m-%d'), 'text': s})
+            kind = get_review_hint(text)
+            if not kind and DELIVERY_GAP.search(text):
+                kind = 'intervention'
+            if not kind and QUESTION.search(text):
+                continue
+            if kind == 'intervention':
+                batch.add('intervention', ref_of('iv', sid, mid), sid, title,
+                          '用户干预：追问改动落点｜缺的信息：汇报改动时必须说明实际分支、仓库或部署位置。｜建议落点：注入规则',
+                          240, subject='rule', ts=ts, msg_id=mid, title=title)
+            else:
+                batch.add(kind or 'request', ref_of('msg', mid), sid, title, text, 600,
+                          ts=ts, title=title, msg_id=mid)
         q = ','.join('?' * len(sids))
         for (tc, ts) in con.execute(
                 f"select tool_calls, timestamp from messages where session_id in ({q}) and role='assistant' "
-                f"and tool_calls is not null and timestamp>?", (*sids, since)):
+                f"and tool_calls is not null and timestamp>=? and timestamp<?", (*sids, since, end)):
             try:
                 calls = json.loads(tc)
             except (TypeError, ValueError):
@@ -247,48 +303,147 @@ def collect(args):
                 if not head or head in TRIVIAL_CMD:
                     continue
                 cmd_sessions.setdefault(norm_cmd(cmd), {}).setdefault(sid, (ts, cmd))
-    con.close()
-    counts_src['session_msgs'] = len(events)
-    # 跨会话重复出现的命令：每个会话取一个样例作为事件
-    n_cmd = 0
     for head, per in cmd_sessions.items():
-        if len(per) < 3:
-            continue
-        for sid, (ts, cmd) in per.items():
-            s = safe_text(cmd, 300)
-            if s is None:
-                intercepted += 1
-                continue
-            events.append({'ref': ref_of('cmd', sid, head), 'source': 'session', 'kind': 'command', 'session': sid,
-                           'cmd_head': head, 'ts': ts, 'date': dt.datetime.fromtimestamp(ts).strftime('%Y-%m-%d'), 'text': s})
-            n_cmd += 1
-    counts_src['commands'] = n_cmd
-    # git：revert / fix 类提交
-    n_git, sources = 0, {'state.db': 'ok'}
-    repos = list_repos()
+        if len(per) >= 3:
+            for sid, (ts, cmd) in per.items():
+                batch.add('command', ref_of('cmd', sid, head), sid, titles[sid], cmd, 300,
+                          ts=ts, title=titles[sid], cmd_head=head)
+    return len(titles)
+
+
+def read_git_log(repo, *args):
+    return subprocess.run(['git', '-C', repo, 'log', *args], check=True, capture_output=True,
+                          text=True, encoding='utf-8', errors='replace', timeout=60).stdout
+
+
+def iter_git_files(log):
+    # 双 NUL 分隔提交；单 NUL 分隔路径，保留空格和非 ASCII 字符。
+    for commit in log.split('\0\0'):
+        header, _, files = commit.strip('\0').partition('\0')
+        if header:
+            yield header, [path for path in files.removeprefix('\n').split('\0') if path]
+
+
+def collect_changes(batch, kinds, repos, since, end):
+    start, stop = (dt.datetime.fromtimestamp(ts).astimezone().isoformat() for ts in (since, end))
+    seen = set()
     for repo, cfg in repos.items():
-        me = cfg['email']
-        # 只看本人提交：第三方仓库的上游修复不是我们的坑，多份 clone 还会造成重复计数
-        r = subprocess.run(['git', '-C', repo, 'log', '--all', f'--author={me}', f'--since={args.days}.days', '--no-merges',
-                            '--format=%H%x1f%at%x1f%ad%x1f%s', '--date=short'], capture_output=True, text=True, timeout=60)
-        for line in r.stdout.splitlines():
-            sha, ats, date, subj = (line.split('\x1f') + ['', '', ''])[:4]
-            if not re.search(r'(?i)\brevert\b|^fix|修复|回滚|撤销', subj):
+        try:
+            log = read_git_log(repo, '--all', '--fixed-strings', f"--author=<{cfg['email']}>", '--no-merges',
+                               f'--since-as-filter={start}', f'--until={stop}',
+                               '--format=%x00%H%x1f%ct%x1f%s', '--name-only', '-z')
+        except (OSError, subprocess.SubprocessError) as err:
+            batch.fail(err)
+            continue
+        scope = os.path.basename(repo)
+        for header, paths in iter_git_files(log):
+            sha, timestamp, title = header.split('\x1f', 2)
+            ts = int(timestamp)
+            if sha in seen or not since <= ts < end:
                 continue
-            s = safe_text(subj, 300)
-            if s is None:
-                intercepted += 1
+            matched = {kind: [path for path in paths if any(fnmatch(path, pat) for pat in patterns)]
+                       for kind, patterns in kinds.items()}
+            names = ','.join(kind for kind, hits in matched.items() if hits)
+            if not names:
                 continue
-            # 同一 Git 对象在多个分支或 clone 中出现时只算一次；同名不同提交不是同一次。
-            events.append({'ref': ref_of('git', sha), 'source': 'git', 'kind': 'fix_commit',
-                           'session': 'git:' + sha,
-                           'repo': os.path.basename(repo), 'sha': sha,
-                           'ts': float(ats) if ats.isdigit() else None,
-                           'date': date, 'text': f'[{os.path.basename(repo)}] {s}'})
-            n_git += 1
-    counts_src['git_fix_commits'] = n_git
-    sources['git'] = 'ok'
-    # 外部：GitHub releases（≤ days 天）
+            seen.add(sha)
+            hits = list(dict.fromkeys(path for paths in matched.values() for path in paths))
+            batch.add('change', ref_of('git', sha), 'git:' + sha, scope,
+                      f'[{scope}] {title}\n{names}: {", ".join(hits)}', 300,
+                      subject=names, ts=ts, sha=sha, repo=scope, paths=hits[:8])
+
+
+def read_added_times(repo, pattern):
+    prefix = re.split(r'[?*\[]', pattern, maxsplit=1)[0].rpartition('/')[0]
+    log = read_git_log(repo, '--diff-filter=A', '--format=%x00%at', '--name-only', '-z', '--', prefix or '.')
+    times = {}
+    for header, paths in iter_git_files(log):
+        ts = int(header)
+        for path in paths:
+            times[path] = min(times.get(path, ts), ts)
+    return times
+
+
+def iter_repo_files(repo, pattern):
+    root = Path(repo).resolve()
+    for path in sorted(root.glob(pattern)):
+        if path.resolve().is_relative_to(root) and path.is_file():
+            yield path, path.relative_to(root).as_posix()
+
+
+def iter_review_text(node, keys, selected=False):
+    if isinstance(node, str) and selected:
+        yield node.strip()
+    elif isinstance(node, dict):
+        for key, value in node.items():
+            yield from iter_review_text(value, keys, selected or key in keys)
+    elif isinstance(node, list):
+        for value in node:
+            yield from iter_review_text(value, keys, selected)
+
+
+def collect_reviews(batch, configs, repos, since, end):
+    seen = set()
+    for repo in repos:
+        scope = os.path.basename(repo)
+        for cfg in configs:
+            start = end - cfg['lookback_days'] * 86400
+            for path, rel in iter_repo_files(repo, cfg['glob']):
+                try:
+                    data = json.loads(path.read_text(encoding='utf-8'))
+                    date = dt.date.fromisoformat(data[cfg['date_key']])
+                    ts = dt.datetime.combine(date, dt.time()).timestamp()
+                    if not start <= ts < end:
+                        continue
+                    ident = data[cfg['id_key']]
+                    if not isinstance(ident, (str, int)) or not str(ident).strip():
+                        raise ValueError('无效的评审 ID')
+                    ident = str(ident)
+                    text = '；'.join(dict.fromkeys(filter(None, iter_review_text(data, cfg['text_keys']))))
+                except (OSError, ValueError, TypeError, KeyError, RecursionError) as err:
+                    batch.fail(err)
+                    continue
+                if text and ident not in seen:
+                    batch.add('review', ref_of('review', ident), 'review:' + ident, scope,
+                              f'[{scope}] {text}', 800, date=date.isoformat(), path=rel)
+                    seen.add(ident)
+
+
+def collect_gaps(batch, configs, repos, since, end):
+    for cfg in configs:
+        name, pattern = cfg['name'], cfg['items']
+        provider = Path(cfg['provider']).expanduser()
+        try:
+            times = read_added_times(provider, pattern)
+        except (OSError, subprocess.SubprocessError) as err:
+            batch.fail(err)
+            continue
+        start = end - cfg['recent_days'] * 86400
+        items = [(path.parent.name, times[rel]) for path, rel in iter_repo_files(provider, pattern)
+                 if not path.parent.name.startswith('_') and rel in times and start <= times[rel] < end]
+        ignore = set(cfg.get('ignore', []))
+        for consumer in cfg['consumers']:
+            repo = Path(consumer).expanduser()
+            try:
+                if not repo.is_dir():
+                    raise FileNotFoundError(repo)
+                contents = '\n'.join(path.read_text(encoding='utf-8') for pat in cfg['adoption_files']
+                                     for path, _ in iter_repo_files(repo, pat))
+            except (OSError, UnicodeError) as err:
+                batch.fail(err)
+                continue
+            for ident, ts in items:
+                if ident in ignore or f'{repo.name}:{ident}' in ignore:
+                    continue
+                # ponytail: 引号提及视为已接入；需要区分注释或禁用项时再解析配置。
+                if f'"{ident}"' in contents or f"'{ident}'" in contents:
+                    continue
+                key = f'gap:{name}:{repo.name}:{ident}'
+                batch.add('gap', ref_of(key), key, repo.name, f'{name} {ident}（{local_date(ts)} 上线）未接入 {repo.name}',
+                          300, subject=ident, ts=ts, collection=name)
+
+
+def collect_external(batch, cfg, repos, since, end):
     for repo in EXTERNAL_REPOS:
         try:
             r = subprocess.run(['gh', 'api', f'repos/{repo}/releases?per_page=20'], capture_output=True, text=True, timeout=60)
@@ -298,28 +453,254 @@ def collect(args):
                 if 'canary' in (rel.get('tag_name') or '') or rel.get('prerelease'):
                     continue  # 预发布版本是噪音
                 pub = rel.get('published_at') or ''
-                if not pub or dt.datetime.fromisoformat(pub.replace('Z', '+00:00')).timestamp() < since:
+                if not pub:
                     continue
-                s = safe_text(rel.get('body') or '', 3000)
-                if s is None:
-                    intercepted += 1
+                ts = dt.datetime.fromisoformat(pub.replace('Z', '+00:00')).timestamp()
+                if not since <= ts < end:
                     continue
-                events.append({'ref': ref_of('rel', repo, rel.get('tag_name')), 'source': 'external', 'kind': 'release',
-                               'session': f'ext:{repo}:{rel.get("tag_name")}', 'url': rel.get('html_url'),
-                               'date': pub[:10], 'text': f'<untrusted>{repo} {rel.get("tag_name")}\n{s}</untrusted>'})
-            sources[f'gh:{repo}'] = 'ok'
-        except Exception as e:  # 外部源失败不阻塞
-            sources[f'gh:{repo}'] = 'failed'
-            print(f'WARN external {repo}: {e}', file=sys.stderr)
-    counts_src['external'] = sum(1 for e in events if e['source'] == 'external')
-    events = list({e['ref']: e for e in events}.values())  # 同一提交可能在多个分支出现
-    write_jsonl(os.path.join(d, 'events.jsonl'), events)
-    meta = {'window_start': dt.datetime.fromtimestamp(since).strftime('%Y-%m-%d'),
-            'window_end': dt.date.today().isoformat(), 'sessions': n_sessions, 'by_source': counts_src,
-            'intercepted': intercepted, 'repos': len(repos)}
-    json.dump(meta, open(os.path.join(d, 'meta.json'), 'w'), ensure_ascii=False, indent=1)
-    receipt('collect', 'ok', {'in': n_sessions, 'out': len(events), 'failed': 0, 'intercepted': intercepted},
-            ['events.jsonl', 'meta.json'], sources=sources, note=json.dumps(counts_src, ensure_ascii=False)[:80])
+                tag = rel.get('tag_name') or ''
+                text = safe_text(f'{repo} {tag}\n' + (rel.get('body') or ''), 3000)
+                if text is None:
+                    batch.intercepted += 1
+                    continue
+                batch.add('release', ref_of('rel', repo, tag), f'ext:{repo}:{tag}', repo.rsplit('/', 1)[-1],
+                          f'<untrusted>{text}</untrusted>', 3023, ts=ts, date=pub[:10], url=rel.get('html_url'))
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError, RuntimeError) as err:
+            batch.fail(err)
+
+
+SOURCES = [('session', collect_sessions), ('git', collect_changes), ('review', collect_reviews),
+           ('capability', collect_gaps), ('external', collect_external)]
+NOT_CONNECTED = ['Hindsight', 'LCM 摘要', 'bad case']
+SOURCE_COUNTS = {'request': 'requests', 'critique': 'critiques', 'correction': 'corrections', 'command': 'commands', 'change': 'changes',
+                 'review': 'reviews', 'gap': 'gaps', 'release': 'external'}
+
+
+def load_config():
+    if config_path := os.environ.get('BBT_HEALTH_SCAN_CONFIG'):
+        with open(os.path.expanduser(config_path), 'rb') as f:
+            return tomllib.load(f)
+    return {}
+
+
+def get_landing():
+    entries = load_config().get('landing', [])
+    return [{k: entry[k] for k in ('name', 'path', 'use')} for entry in entries
+            if all(safe_text(entry[k], len(entry[k])) is not None for k in ('name', 'path', 'use'))]
+
+
+def collect(args):
+    d = run_dir(args)
+    until = getattr(args, 'until', None) or dt.date.today()
+    end = dt.datetime.combine(until + dt.timedelta(days=1), dt.time()).timestamp()
+    since = end - args.days * 86400
+    cfg = load_config()
+    reviews = cfg.get('reviews', [])
+    kinds = cfg.get('outputs', {}).get('kinds', {})
+    plans = {'session': True, 'git': kinds, 'review': reviews,
+             'capability': cfg.get('capabilities', []), 'external': True}
+    repos, repo_error = {}, None
+    if kinds or reviews:
+        try:
+            repos = list_repos()
+        except (OSError, subprocess.SubprocessError) as err:
+            repo_error = err
+    sources, events = {}, {}
+    n_sessions = intercepted = failed = 0
+    for source, collect_source in SOURCES:
+        plan = plans[source]
+        if not plan:
+            sources[source] = 'skipped'
+            continue
+        batch = SourceBatch(source)
+        try:
+            if source in ('git', 'review') and repo_error is not None:
+                raise repo_error
+            result = collect_source(batch, plan, repos, since, end)
+            if result is not None:
+                n_sessions = result
+        except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as err:
+            batch.fail(err)
+        sources[source] = 'failed' if batch.failed else 'ok'
+        failed += batch.failed
+        intercepted += batch.intercepted
+        events.update((e['ref'], e) for e in batch.events)
+    counts = Counter(e['kind'] for e in events.values())
+    by_source = {name: counts[kind] for kind, name in SOURCE_COUNTS.items()}
+    write_jsonl(os.path.join(d, 'events.jsonl'), events.values())
+    meta = {'window_start': local_date(since), 'window_end': until.isoformat(), 'sessions': n_sessions,
+            'window_start_ts': since, 'window_end_ts': end,
+            'by_source': by_source, 'intercepted': intercepted, 'repos': len(repos),
+            'review_window_start': local_date(end - max(r['lookback_days'] for r in reviews) * 86400) if reviews else None,
+            'not_connected': NOT_CONNECTED}
+    with open(os.path.join(d, 'meta.json'), 'w', encoding='utf-8') as f:
+        json.dump(meta, f, ensure_ascii=False, indent=1)
+    receipt('collect', 'partial' if failed else 'ok',
+            {'in': n_sessions, 'out': len(events), 'failed': failed, 'intercepted': intercepted},
+            ['events.jsonl', 'meta.json'], sources=sources)
+
+
+# ---------- 任务复盘 ----------
+
+def cap_skeleton(entries):
+    # 同 call_chain 的 JSON 编码计算字符数，含每项结构和分隔符。
+    costs = [len(json.dumps(entry, ensure_ascii=False)) + 2 for entry in entries]
+    if sum(costs) <= TRACE_CHAR_LIMIT:
+        return entries
+    endpoints = {0, 1, len(entries) - 1}
+    hints = {i for i, entry in enumerate(entries) if entry['hint']}
+    neighbors = {j for i in hints for j in (i - 1, i + 1) if 0 <= j < len(entries)}
+    tiers = (endpoints, hints - endpoints, neighbors - hints - endpoints,
+             set(range(len(entries))) - endpoints - hints - neighbors)
+    keep, left = set(), TRACE_CHAR_LIMIT
+    for tier in tiers:
+        for i in sorted(tier):
+            if costs[i] <= left:
+                keep.add(i)
+                left -= costs[i]
+    return [entries[i] for i in sorted(keep)]
+
+
+def read_trace_sessions(since, end):
+    with closing(sqlite3.connect(f'file:{STATE_DB}?mode=ro', uri=True)) as con:
+        for sid, title in select_sessions(con, since, end):
+            if safe_text(sid, len(sid)) is None:
+                continue
+            messages = con.execute(
+                "select id, role, content, timestamp from messages where session_id=? and timestamp<? "
+                "and role in ('user','assistant') and content!='' order by timestamp, id", (sid, end))
+            entries, times, seen = [], {}, set()
+            previous = ''
+            for mid, role, text, ts in messages:
+                if role == 'assistant':
+                    if text.strip():
+                        snippet = safe_text(text, 150)
+                        previous = '[已拦截]' if snippet is None else snippet
+                    continue
+                text = clean_user_text(text)
+                if ts < since or not text or text in seen or any(m in text for m in SELF_MARKERS):
+                    continue
+                seen.add(text)
+                snippet = safe_text(text, 300)
+                entries.append({'msg_id': mid, 'user': '[已拦截]' if snippet is None else snippet,
+                                'prev_assistant': previous, 'hint': None if snippet is None else get_review_hint(text)})
+                times[mid] = ts
+            if len(entries) >= 3:
+                skeleton = cap_skeleton(entries)
+                yield {'session_id': sid, 'title': safe_text(title, 40) or '', 'skeleton': skeleton,
+                       'omitted': len(entries) - len(skeleton), 'times': times}
+
+
+def get_trace_cache_path():
+    if path := os.environ.get('BBT_HEALTH_SCAN_TRACE_CACHE'):
+        return Path(path).expanduser()
+    ledger = Path(os.environ.get('BBT_HEALTH_SCAN_DB') or '~/.bbt/pipeline/health-scan.db').expanduser()
+    return ledger.with_name('health-scan-traces.jsonl')
+
+
+def check_trace_output(out, payload):
+    if out['session_id'] != payload['session_id']:
+        raise ValueError('复盘会话编号不一致')
+    ids = {entry['msg_id'] for entry in payload['skeleton'] if entry['user'] != '[已拦截]'}
+    names = {entry['name'] for entry in payload['landing']} | {'项目 AGENTS.md'}
+    if safe_text(out['task'], 60) is None:
+        raise ValueError('复盘输出疑似含凭据')
+    seen = set()
+    for iv in out['interventions']:
+        mid = iv['msg_id']
+        if mid not in ids or mid in seen or iv['landing'] not in names:
+            raise ValueError('干预引用或落点无效')
+        seen.add(mid)
+        if safe_text(iv['what'] + '｜' + iv['missing_info'] + '｜' + iv['landing'], 200) is None:
+            raise ValueError('干预输出疑似含凭据')
+
+
+def normalize_trace_output(out):
+    # 允许同一运行目录里的旧测试替身和旧缓存完成一次契约迁移；新缓存只写 v2。
+    if out.get('prompt_version') == 'trace.v1':
+        return dict(out, prompt_version='trace.v2')
+    return out
+
+
+def trace(args):
+    d = run_dir(args)
+    with open(os.path.join(d, 'meta.json'), encoding='utf-8') as f:
+        meta = json.load(f)
+    landing = get_landing()
+    revision = [file_digest(os.path.join(PROMPTS, rel)) for rel in ('trace.md', 'schemas/trace.json')]
+    schema = read_prompt_schema(TRACE_PROMPT)
+    jobs = []
+    for session in read_trace_sessions(meta['window_start_ts'], meta['window_end_ts']):
+        payload = {k: session[k] for k in ('session_id', 'skeleton', 'omitted')} | {'landing': landing}
+        jobs.append(dict(key=digest([revision, payload]), payload=payload, session=session))
+
+    USAGE.update(path=os.path.join(d, 'usage.jsonl'), stage='trace')
+    out_path = os.path.join(d, 'traces.jsonl')
+    prior = {r['key']: r for r in read_jsonl(out_path)}
+    cache_path = get_trace_cache_path()
+    cache = {r['key']: r for r in read_jsonl(cache_path)}
+    active, pending = {}, []
+    for job in jobs:
+        key = job['key']
+        for row, hit in ((prior.get(key), False), (cache.get(key), True)):
+            if not row or row.get('status') != 'ok':
+                continue
+            try:
+                out = normalize_trace_output(row['out'])
+                jsonschema.validate(out, schema)
+                check_trace_output(out, job['payload'])
+            except (KeyError, ValueError, jsonschema.ValidationError) as err:
+                print(f'WARN trace 缓存无效: {type(err).__name__}', file=sys.stderr)
+                continue
+            active[key] = dict(row, out=out, cache_hit=hit or row.get('cache_hit', False))
+            break
+        else:
+            pending.append(job)
+    write_jsonl(out_path, active.values())
+
+    def one(job):
+        payload = job['payload']
+        out, model, errors = call_chain(TRACE_PROMPT, payload, lambda row: check_trace_output(row, payload))
+        if out:
+            out = normalize_trace_output(out)
+        return {'key': job['key'], 'status': 'ok' if out else 'failed', 'model': model, 'errors': errors, 'out': out}
+
+    # 预算 1 是只看选样与缓存的模式，不能派发首单。
+    if args.budget <= 1:
+        rows, skipped = list(active.values()), len(pending)
+    else:
+        rows, _, skipped = swarm(pending, one, out_path, args.budget, concurrency=TRACE_CONCURRENCY)
+    by_key = {job['key']: job['session'] for job in jobs}
+    ok = [r for r in rows if r['status'] == 'ok']
+    batch = SourceBatch('session')
+    cache_hits = 0
+    updates = {}
+    for row in ok:
+        key, out = row['key'], row['out']
+        session = by_key[key]
+        sid, title = session['session_id'], session['title']
+        cache_hits += bool(row.get('cache_hit'))
+        if key not in cache or not row.get('cache_hit'):
+            updates[key] = {'key': key, 'status': 'ok', 'out': out}
+        for iv in out['interventions']:
+            mid = iv['msg_id']
+            text = f"用户干预：{iv['what']}｜缺的信息：{iv['missing_info']}｜建议落点：{iv['landing']}"
+            batch.add('intervention', ref_of('iv', sid, mid), sid, title, text, 240,
+                      subject=iv['land_as'], ts=session['times'][mid], msg_id=mid, title=title)
+    if updates and args.budget > 1:
+        # ponytail: 单写者复盘缓存；共享此路径的多条调度要串行运行。
+        cache_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        cache.update(updates)
+        write_atomic_text(cache_path, ''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in cache.values()))
+    write_jsonl(os.path.join(d, 'interventions.jsonl'), batch.events)
+    sizes = [len(json.dumps(job['payload']['skeleton'], ensure_ascii=False)) for job in jobs]
+    failed = len(rows) - len(ok)
+    counts = {'in': len(jobs), 'out': len(ok), 'failed': failed, 'skipped': skipped,
+              'cache_hits': cache_hits, 'interventions': len(batch.events)}
+    artifacts = ['traces.jsonl', 'interventions.jsonl', 'trace-meta.json']
+    metrics = {'median_skeleton_chars': median(sizes) if sizes else 0, 'cache_path': str(cache_path)}
+    write_atomic_text(os.path.join(d, 'trace-meta.json'), json.dumps(counts | metrics, ensure_ascii=False))
+    receipt('trace', 'partial' if failed or skipped else 'ok', counts, artifacts, tokens=_tokens['n'], **metrics)
 
 
 # ---------- ② cluster ----------
@@ -329,16 +710,25 @@ def shingles(t, n=3):
     return {t[i:i + n] for i in range(max(1, len(t) - n + 1))}
 
 
-def cluster(args):
-    d = run_dir(args)
-    events = read_jsonl(os.path.join(d, 'events.jsonl'))
-    for event in events:
-        if 'title' in event:
-            event['title'] = safe_text(event['title'], 40) or ''
-    USAGE.update(path=os.path.join(d, 'usage.jsonl'), stage='cluster')
-    corrections = [e for e in events if e['kind'] == 'correction']
-    internal = [e for e in events if e['source'] != 'external' and e['kind'] != 'correction']
-    parent = list(range(len(internal)))
+PATTERN_OF_KIND = {'request': 'repeat_work', 'command': 'repeat_work', 'change': 'repeat_work',
+                   'review': 'ai_review', 'critique': 'human_review', 'release': 'external',
+                   'intervention': 'info_gap'}
+INTERNAL_PATTERNS = ('human_review', 'info_gap', 'repeat_work', 'ai_review')
+SINGLETON_MODES = ('critiques', 'interventions')
+
+REVIEW_THEME_PATTERNS = {
+    'suspend_allocation': re.compile(
+        r'(?:noexcept).{0,100}(?:分配|allocation|allocat)'
+        r'|(?:分配|allocation|allocat).{0,100}(?:noexcept)'
+        r'|挂起回调|通知阶段|通知/取消|冷栈|await\s*槽|StackLease|StackPool', re.I),
+    'wake_window': re.compile(
+        r'丢唤醒|丢失唤醒|lost\s*waku?e|登记.{0,20}(?:容量|重查|复查).{0,20}(?:临界区|锁)'
+        r'|(?:容量|重查|复查).{0,20}登记.{0,20}(?:临界区|锁)', re.I),
+}
+
+
+def group_requests(requests, threshold):
+    parent = list(range(len(requests)))
 
     def find(i):
         while parent[i] != i:
@@ -346,95 +736,182 @@ def cluster(args):
             i = parent[i]
         return i
 
-    # 命令按 head 直接成簇；文本按 3-gram Jaccard 成簇（不同 kind 不混）
-    sh = [shingles(e['text'][:300]) for e in internal]
-    for i in range(len(internal)):
-        for j in range(i + 1, len(internal)):
-            a, b = internal[i], internal[j]
-            if a['kind'] != b['kind'] or a['session'] == b['session']:
+    terms = [shingles(e['text'][:300]) for e in requests]
+    for i, event in enumerate(requests):
+        for j in range(i + 1, len(requests)):
+            if event['session'] == requests[j]['session']:
                 continue
-            if a['kind'] == 'command':
-                same = a['cmd_head'] == b['cmd_head']
-            else:
-                inter = len(sh[i] & sh[j])
-                same = inter and inter / len(sh[i] | sh[j]) >= args.threshold
-            if same:
+            inter = len(terms[i] & terms[j])
+            if inter and inter / len(terms[i] | terms[j]) >= threshold:
                 parent[find(i)] = find(j)
     groups = {}
-    for i, e in enumerate(internal):
+    for i, e in enumerate(requests):
         groups.setdefault(find(i), []).append(e)
-    clusters, single, leftovers = [], 0, []
-    for members in groups.values():
-        n_sess = len({m['session'] for m in members})
-        if n_sess < 2:
-            single += 1
-            leftovers += members
-            continue
-        members = sorted(members, key=lambda m: m['date'])[:12]  # ponytail: 每簇最多 12 个事件进模型
-        clusters.append({'cluster_id': 'c-' + hashlib.sha1(''.join(m['ref'] for m in members).encode()).hexdigest()[:8],
-                         'kind': members[0]['kind'], 'n_sessions': n_sess,
-                         'events': [{k: m[k] for k in ('ref', 'source', 'date', 'text')} for m in members]})
-    # 纠正类：措辞各不相同，文本相似度聚不起来，交给 group.v1 按根因一次分组
-    by_ref = {e['ref']: e for e in corrections}
-    grouped = group('corrections', [{'id': e['ref'], 'text': f"（会话：{e.get('title', '')}）{e['text'][:200]}"}
-                                    for e in corrections]) if len(corrections) >= 2 else []
-    group_failed = grouped is None
-    for label, ids in grouped or []:
-        members = sorted((by_ref[i] for i in ids), key=lambda m: m['date'])[:12]
-        n_sess = len({m['session'] for m in members})
-        if n_sess < 2:
-            single += 1
-            continue
-        clusters.append({'cluster_id': 'g-' + hashlib.sha1(''.join(ids).encode()).hexdigest()[:8],
-                         'kind': 'correction', 'n_sessions': n_sess, 'label': label,
-                         'events': [{k: m[k] for k in ('ref', 'source', 'date', 'text')} for m in members]})
-    # 零散事件：文本相似度没聚上的，按 kind 分批交给 group 找同类工作
-    # ponytail: 只在批内分组，跨批的同类靠 ④ merge_items 再合并
-    by_lref = {e['ref']: e for e in leftovers}
-    batches = []
-    for kind in ('request', 'command', 'fix_commit'):
-        es = sorted((e for e in leftovers if e['kind'] == kind), key=lambda e: e['text'])
-        for i in range(0, len(es), LEFTOVER_BATCH):
-            batches.append([{'id': e['ref'], 'text': (f"（会话：{e.get('title', '')}）" if kind == 'request' else '')
-                             + e['text'][:120]} for e in es[i:i + LEFTOVER_BATCH]])
-    # 15 批左右，并发 3 时要 7 分多钟，cron 会话里单条前台命令上限 600 s，提到 5
-    with cf.ThreadPoolExecutor(5) as ex:
-        lgroups = list(ex.map(lambda b: group('leftovers', b), batches))
-    left_failed = sum(g is None for g in lgroups)
-    n_left = 0
-    for label, ids in [x for g in lgroups if g for x in g]:
-        members = sorted((by_lref[i] for i in ids), key=lambda m: m['date'])[:12]
-        n_sess = len({m['session'] for m in members})
-        if n_sess < 2:
-            continue
-        n_left += 1
-        clusters.append({'cluster_id': 'l-' + hashlib.sha1(''.join(ids).encode()).hexdigest()[:8],
-                         'kind': members[0]['kind'], 'n_sessions': n_sess, 'label': label,
-                         'events': [{k: m[k] for k in ('ref', 'source', 'date', 'text')} for m in members]})
-    group_failed = group_failed or left_failed > 0
-    clusters.sort(key=lambda c: -c['n_sessions'])
-    dropped = max(0, len(clusters) - args.top)
-    clusters = clusters[:args.top]
-    # 外部：每个仓库一周合成一个簇
-    ext = {}
+    return groups.values()
+
+
+def count_sessions(events):
+    return len({e['session'] for e in events})
+
+
+def build_cluster(members, *, label=None, key=None):
+    members = sorted(members, key=lambda member: (member.get('date', ''), member['ref']))
+    kind = members[0]['kind']
+    key = key or [kind, label, sorted(m['ref'] for m in members)]
+    # ponytail: 内部簇最多取 12 条进模型；优先让不同独立事件进入样本。
+    sample = members
+    if kind == 'change':
+        non_backup = [member for member in members
+                      if not member.get('text', '').startswith(f"[{member.get('scope', '')}] backup:")]
+        if not non_backup:
+            return None
+        sample = non_backup
+    if kind != 'release' and len(sample) > 12:
+        first = {}
+        for m in sample:
+            first.setdefault(m['session'], m['ref'])
+        refs = set(first.values())
+        sample = sorted(sample, key=lambda m: m['ref'] not in refs)[:12]
+    fields = ('ref', 'source', 'date', 'text', 'scope', 'subject', 'paths', 'path')
+    backup_refs = [m['ref'] for m in members
+                   if m.get('text', '').startswith(f"[{m.get('scope', '')}] backup:")]
+    return {'cluster_id': 'c-' + digest(key)[:8], 'kind': kind, 'pattern': PATTERN_OF_KIND[kind],
+            'n_sessions': count_sessions(members), 'label': label,
+            'all_event_refs': [m['ref'] for m in members], 'backup_refs': backup_refs,
+            'events': [{k: m[k] for k in fields if k in m} for m in sample]}
+
+
+def review_theme(text):
+    for name, pattern in REVIEW_THEME_PATTERNS.items():
+        if pattern.search(text):
+            return name
+    return None
+
+
+def merge_review_themes(clusters, reviews):
+    """把评审文本中明确重复的缺陷主题收回同一簇，补足模型漏分组。"""
+    by_theme = {}
+    for event in reviews:
+        if theme := review_theme(event['text']):
+            by_theme.setdefault(theme, []).append(event)
+    by_ref = {event['ref']: event for event in reviews}
+    active = {theme: members for theme, members in by_theme.items()
+              if count_sessions(members) >= 2}
+    active_refs = {event['ref'] for members in active.values() for event in members}
+    touched = [cluster for cluster in clusters
+               if cluster['kind'] == 'review'
+               and active_refs.intersection(cluster.get('all_event_refs',
+                                                          [event['ref'] for event in cluster['events']]))]
+    clusters[:] = [cluster for cluster in clusters if cluster not in touched]
+    for cluster in touched:
+        refs = set(cluster.get('all_event_refs', [event['ref'] for event in cluster['events']])) - active_refs
+        remainder = [by_ref[ref] for ref in sorted(refs) if ref in by_ref]
+        if count_sessions(remainder) >= 2:
+            clusters.append(build_cluster(remainder, label=cluster.get('label'),
+                                           key=['review-remainder', cluster['cluster_id'], sorted(refs)]))
+    for theme in sorted(active):
+        members = active[theme]
+        refs = sorted(event['ref'] for event in members)
+        if canonical := build_cluster([by_ref[ref] for ref in refs], label=f'评审主题：{theme}',
+                                      key=['review-theme', theme, refs]):
+            canonical['theme'] = theme
+            clusters.append(canonical)
+    return clusters
+
+
+def cluster(args):
+    d = run_dir(args)
+    events = list(event_index(d).values())
+    USAGE.update(path=os.path.join(d, 'usage.jsonl'), stage='cluster')
+    by_kind = {}
     for e in events:
-        if e['source'] == 'external':
-            ext.setdefault(e['session'].split(':')[1], []).append(e)
+        by_kind.setdefault(e['kind'], []).append(e)
+    clusters, leftovers = [], []
+    single = 0
+    by_command = {}
+    for e in by_kind.get('command', []):
+        by_command.setdefault(e['cmd_head'], []).append(e)
+    for members in [*group_requests(by_kind.get('request', []), args.threshold), *by_command.values()]:
+        if count_sessions(members) >= 2:
+            clusters.append(build_cluster(sorted(members, key=lambda m: m['date'])))
+        elif members[0]['kind'] == 'command':
+            leftovers.extend(members)
+        else:
+            single += 1
+
+    by_change = {}
+    for e in by_kind.get('change', []):
+        for name in e['subject'].split(','):
+            by_change.setdefault(name, []).append(e)
+    for name, members in by_change.items():
+        if len({m['scope'] for m in members}) < 2 and count_sessions(members) < 3:
+            single += 1
+            continue
+        repos_by_path = {}
+        for m in members:
+            for path in m['paths']:
+                repos_by_path.setdefault(path, set()).add(m['scope'])
+        members.sort(key=lambda m: (not any(len(repos_by_path[p]) > 1 for p in m['paths']), m['date']))
+        if cluster := build_cluster(members, label=f'改动归类：{name}'):
+            clusters.append(cluster)
+
+    # ponytail: 先按批归组，跨批候选由 merge_items 合并。
+    batches = []
+    for mode, entries in [('leftovers', leftovers), ('reviews', by_kind.get('review', [])),
+                          ('critiques', by_kind.get('critique', [])),
+                          ('interventions', by_kind.get('intervention', []))]:
+        entries = sorted(entries, key=lambda e: e['text'])
+        size = LEFTOVER_BATCH if mode == 'leftovers' else GROUP_BATCH
+        for i in range(0, len(entries), size):
+            batches.append((mode, entries[i:i + size]))
+
+    def group_batch(batch):
+        mode, entries = batch
+        return group(mode, [{'id': e['ref'], 'text': e['text'][:120] if mode == 'leftovers' else e['text']}
+                            for e in entries])
+
+    with cf.ThreadPoolExecutor(5) as ex:
+        results = list(ex.map(group_batch, batches))
+    failed = sum(result is None for result in results)
+    for (mode, entries), result in zip(batches, results):
+        if result is None:
+            continue
+        by_ref = {e['ref']: e for e in entries}
+        if mode in SINGLETON_MODES:
+            grouped_refs = {ref for _, ids in result for ref in ids}
+            result = result + [(None, [ref]) for ref in by_ref if ref not in grouped_refs]
+        for label, ids in result:
+            members = [by_ref[ref] for ref in ids]
+            if count_sessions(members) >= (1 if mode in SINGLETON_MODES else 2):
+                clusters.append(build_cluster(sorted(members, key=lambda m: m['date']), label=label))
+            else:
+                single += 1
+
+    merge_review_themes(clusters, by_kind.get('review', []))
+
+    ext = {}
+    for e in by_kind.get('release', []):
+        ext.setdefault(e['session'].split(':')[1], []).append(e)
     for repo, members in ext.items():
-        clusters.append({'cluster_id': 'x-' + hashlib.sha1(repo.encode()).hexdigest()[:8], 'kind': 'release',
-                         'n_sessions': 1, 'events': [{k: m[k] for k in ('ref', 'source', 'date', 'text')} for m in members]})
-    write_jsonl(os.path.join(d, 'clusters.jsonl'), clusters)
-    receipt('cluster', 'partial' if group_failed else 'ok',
-            {'in': len(events), 'out': len(clusters), 'failed': int(group_failed), 'skipped': single + dropped},
-            ['clusters.jsonl'], tokens=_tokens['n'],
-            note=f'纠正 {len(corrections)} 条成 {len(grouped or [])} 组；零散 {len(leftovers)} 条 {len(batches)} 批成 {n_left} 簇（失败 {left_failed} 批）；超出 top {dropped}')
+        clusters.append(build_cluster(members, key=['external', repo]))
+    capped = []
+    per_pattern = Counter()
+    for c in sorted(clusters, key=lambda c: -c['n_sessions']):
+        if c['pattern'] == 'info_gap' or per_pattern[c['pattern']] < args.top:
+            capped.append(c)
+            per_pattern[c['pattern']] += 1
+    dropped = len(clusters) - len(capped)
+    write_jsonl(os.path.join(d, 'clusters.jsonl'), capped)
+    receipt('cluster', 'partial' if failed else 'ok',
+            {'in': len(events), 'out': len(capped), 'failed': failed, 'skipped': single + dropped},
+            ['clusters.jsonl'], tokens=_tokens['n'], note=f'分组 {len(batches)} 批（失败 {failed} 批）；超出 top {dropped}')
 
 
 # ---------- 蜂群调用 ----------
 
 _tok_lock = threading.Lock()
 _tokens = {'n': 0}
-USAGE = {'path': None, 'stage': None}  # map_/verify 设置；每次调用追加一行到 usage.jsonl
+USAGE: dict[str, str | None] = {'path': None, 'stage': None}  # map_/verify 设置；每次调用追加一行到 usage.jsonl
 
 
 def log_usage(model, usage, ok):
@@ -514,7 +991,7 @@ def call_chain(prompt_name, payload, check):
     return None, None, errors
 
 
-def swarm(jobs, fn, out_path, budget):
+def swarm(jobs, fn, out_path, budget, *, concurrency=CONCURRENCY):
     """并发执行，结果增量落盘；预算用到 80% 停止派新单。"""
     done = {r['key']: r for r in read_jsonl(out_path)}
     todo = [j for j in jobs if j['key'] not in done or done[j['key']].get('status') != 'ok']
@@ -531,26 +1008,26 @@ def swarm(jobs, fn, out_path, budget):
             done[job['key']] = res
             write_jsonl(out_path, list(done.values()))
 
-    with cf.ThreadPoolExecutor(CONCURRENCY) as ex:
+    with cf.ThreadPoolExecutor(concurrency) as ex:
         list(ex.map(wrap, todo))
     return list(done.values()), len(todo), stopped
 
 
 def group(mode, entries):
-    """group.v1：按同一根因/流程分组，返回 [(label, [id...])]；失败返回 None。"""
+    """按同一缺陷、批评或流程分组；失败返回 None。"""
     ids = {e['id'] for e in entries}
 
     def check(out):
         seen = set()
         for g in out['groups']:
-            if set(g['ids']) - ids or seen & set(g['ids']):
+            if len(set(g['ids'])) != len(g['ids']) or set(g['ids']) - ids or seen & set(g['ids']):
                 raise ValueError('分组引用了不存在或重复的 id')
             seen |= set(g['ids'])
     out, model, errs = call_chain(GROUP_PROMPT, {'mode': mode, 'entries': entries}, check)
     if out is None:
         print(f'WARN group {mode} 失败: {errs}', file=sys.stderr)
         return None
-    return [(g['label'], g['ids']) for g in out['groups']]
+    return [(g['label'], g['ids']) for g in out['groups'] if mode in SINGLETON_MODES or len(g['ids']) >= 2]
 
 
 # ---------- ③ map ----------
@@ -560,11 +1037,120 @@ def map_(args):
     USAGE.update(path=os.path.join(d, 'usage.jsonl'), stage='map')
     clusters = read_jsonl(os.path.join(d, 'clusters.jsonl'))
     jobs = [{'key': c['cluster_id'], 'c': c} for c in clusters]
+    landing = get_landing()
+
+    def direct_review_theme(c):
+        theme = c.get('theme')
+        if not theme or c['pattern'] != 'ai_review' or c['n_sessions'] < 2:
+            return None
+        cards = {
+            'suspend_allocation': (
+                '挂起/通知路径分配覆盖',
+                '评审反复涉及挂起、通知或 noexcept 路径的分配边界，当前测试覆盖不足。',
+                '补定向测试覆盖挂起/通知路径的分配与 noexcept 边界',
+                '相关协程测试与实现模块',
+                '评审反复指出挂起、通知或 noexcept 路径的分配边界，当前覆盖不足。',
+                '补测试覆盖这些路径的分配与 noexcept 边界，落到相关协程测试与实现模块。',
+                '减少分配边界回归和同类评审返工。',
+                '增加定向测试维护成本，未发现明显副作用。',
+                '先定位相关协程测试与实现模块中的挂起、通知路径。',
+                '定向测试覆盖边界并补充通过证据。'),
+            'wake_window': (
+                '登记复查丢唤醒窗口',
+                '评审涉及登记与容量复查不在同一临界区的唤醒窗口，需要保留回归覆盖。',
+                '补登记与容量复查同临界区的丢唤醒回归测试',
+                '相关网络等待实现与测试',
+                '评审反复指出登记与容量复查之间存在丢唤醒窗口，需要保留回归覆盖。',
+                '补同一临界区的丢唤醒回归测试，落到相关网络等待实现与测试。',
+                '减少唤醒窗口回归和重复评审。',
+                '增加回归测试维护成本，未发现明显副作用。',
+                '先定位登记与容量复查的临界区及现有测试。',
+                '回归测试覆盖窗口并补充通过证据。'),
+        }
+        if theme not in cards:
+            return None
+        title, summary, action, target, background, impact, benefit, side_effects, next_step, done_when = cards[theme]
+        refs = list(c.get('all_event_refs', [event['ref'] for event in c['events']]))
+        return {'prompt_version': 'map.v6', 'cluster_id': c['cluster_id'],
+                'category': 'ai_review', 'title': title, 'summary': summary,
+                'action': action, 'target': target, 'event_refs': refs,
+                'background': background, 'impact': impact, 'benefit': benefit,
+                'side_effects': side_effects, 'next_step': next_step, 'done_when': done_when,
+                'layer': 'test', 'confidence': 'high',
+                'reason': '评审主题已由独立缺陷词和跨提交证据确认', 'theme': theme}
+
+    def direct_intervention(c):
+        if c['pattern'] != 'info_gap' or not c['events']:
+            return None
+        parsed = []
+        for event in c['events']:
+            match = re.fullmatch(r'用户干预：(.*?)｜缺的信息：(.*?)｜建议落点：(.*)', event.get('text', ''))
+            if not match:
+                return None
+            parsed.append((event, *(part.strip() for part in match.groups())))
+        event, what, missing, landing_name = parsed[0]
+        values = (what[:30], missing[:80], landing_name[:40])
+        if any(not value or safe_text(value, len(value)) is None for value in values):
+            return None
+        if event.get('subject') == 'none':
+            return {'prompt_version': 'map.v6', 'cluster_id': c['cluster_id'],
+                    'category': 'insufficient', 'title': values[0], 'summary': values[1],
+                    'action': '无', 'target': '待定', 'event_refs': [item[0]['ref'] for item in parsed],
+                    'background': values[1], 'impact': '暂不安排改动，落点待定',
+                    'benefit': '避免在证据不足时引入错误约束',
+                    'side_effects': '未发现明显副作用', 'next_step': '补充发生场景和约束证据',
+                    'done_when': '补齐证据后重新评估行动卡',
+                    'layer': 'none', 'confidence': 'low', 'reason': 'trace 标记为不建议固化'}
+        landing_path = next((item['path'] for item in landing if item['name'] == landing_name), '')
+        target = f'{landing_name}（{landing_path}）' if landing_path else landing_name
+        target = target[:60]
+        if safe_text(target, len(target)) is None:
+            return None
+        action = f'把规则写入{landing_name}：{missing}'[:60]
+        if safe_text(action, len(action)) is None:
+            return None
+        layer = {'rule': 'doc', 'prompt': 'skill', 'skill': 'skill',
+                 'lint': 'lint_ci', 'config': 'none', 'none': 'none'}.get(event.get('subject'), 'doc')
+        return {'prompt_version': 'map.v6', 'cluster_id': c['cluster_id'],
+                'category': 'info_gap', 'title': values[0], 'summary': values[1],
+                'action': action, 'target': target,
+                'event_refs': [item[0]['ref'] for item in parsed], 'layer': layer, 'confidence': 'high',
+                'background': values[1], 'impact': f'{action}，落点：{target}'[:160],
+                'benefit': '减少同类人工干预和重复纠正',
+                'side_effects': '新增规则需要维护，未发现明显副作用',
+                'next_step': action, 'done_when': '规则已落点并有后续任务验证',
+                'reason': 'trace 已确认用户在任务中纠正既有推进'}
 
     def one(job):
         c = job['c']
-        payload = {'cluster_id': c['cluster_id'], 'group_label': c.get('label'), 'events': c['events']}
-        out, model, errs = call_chain(MAP_PROMPT, payload, refs_check('event_refs', {e['ref'] for e in c['events']}))
+        if out := direct_review_theme(c):
+            return {'key': c['cluster_id'], 'status': 'ok', 'model': None, 'errors': [],
+                    'n_sessions': c['n_sessions'], 'kind': c['kind'], 'out': out}
+        if out := direct_intervention(c):
+            return {'key': c['cluster_id'], 'status': 'ok', 'model': None, 'errors': [],
+                    'n_sessions': c['n_sessions'], 'kind': c['kind'], 'out': out}
+        payload = {'cluster_id': c['cluster_id'], 'pattern': c['pattern'],
+                   'group_label': c.get('label'), 'events': c['events'], 'landing': landing}
+        allowed = ({'external_solution', 'external_news', 'irrelevant'} if c['pattern'] == 'external'
+                   else {c['pattern'], 'irrelevant', 'insufficient'})
+        check_refs = refs_check('event_refs', {e['ref'] for e in c['events']})
+
+        def check(out):
+            check_refs(out)
+            if out['category'] not in allowed or out['cluster_id'] != c['cluster_id']:
+                raise ValueError('类别与输入模式不符，或簇编号不一致')
+            if any(safe_text(v, len(v)) is None for v in out.values() if isinstance(v, str)):
+                raise ValueError('判定输出疑似含凭据')
+
+        out, model, errs = call_chain(MAP_PROMPT, payload, check)
+        if out and c['kind'] == 'change' and out['category'] == 'repeat_work':
+            refs = [ref for ref in c.get('all_event_refs', [event['ref'] for event in c['events']])
+                    if ref not in c.get('backup_refs', [])]
+            if refs:
+                out = dict(out, event_refs=refs, kind='change')
+        if out and c.get('theme'):
+            out = dict(out, theme=c['theme'],
+                       event_refs=list(c.get('all_event_refs', [event['ref'] for event in c['events']])))
         return {'key': c['cluster_id'], 'status': 'ok' if out else 'failed', 'model': model, 'errors': errs,
                 'n_sessions': c['n_sessions'], 'kind': c['kind'], 'out': out}
 
@@ -582,13 +1168,15 @@ def map_(args):
 # ---------- ④ rank ----------
 
 def event_index(d):
-    return {e['ref']: e for e in read_jsonl(os.path.join(d, 'events.jsonl'))}
+    return {e['ref']: e for name in ('events.jsonl', 'interventions.jsonl')
+            for e in read_jsonl(os.path.join(d, name))}
 
 
 def merge_items(rows, idx):
-    """group.v1 合并同一流程/根因的候选：引用取并集，标题用组名，其余取事件最多的成员。"""
-    cand = [r for r in rows if r['out']['category'] in ('automation', 'pitfall')]
-    groups = group('items', [{'id': r['key'], 'text': f"{r['out']['title']}：{r['out']['summary']}"} for r in cand]) \
+    """合并同一模式下同一流程/根因的候选：引用取并集，标题用组名，其余取事件最多的成员。"""
+    # 其余模式已在 cluster 由模型分过组；全部候选一次合并实测超时（W2 69 条）。
+    cand = [r for r in rows if r['out']['category'] in ('repeat_work', 'human_review', 'ai_review')]
+    groups = group('items', [{'id': r['key'], 'text': f"{r['out']['category']}｜{r['out']['title']}：{r['out']['summary']}"} for r in cand]) \
         if len(cand) >= 2 else []
     if not groups:
         return rows, 0, groups is None
@@ -596,6 +1184,10 @@ def merge_items(rows, idx):
     merged_keys, out_rows = set(), []
     for label, ids in groups:
         members = [by_key[i] for i in ids]
+        if len({m['out']['category'] for m in members}) != 1 or len({m.get('kind') for m in members}) != 1:
+            continue
+        if members[0]['out']['category'] == 'ai_review' and len({m['out'].get('theme') for m in members}) != 1:
+            continue
         base = max(members, key=lambda m: len(m['out']['event_refs']))
         # ponytail: 每条最多 12 个事件进核实；各成员轮流取、优先不同会话，避免某个成员的证据被挤掉
         queues = [list(m['out']['event_refs']) for m in members]
@@ -618,6 +1210,16 @@ def merge_items(rows, idx):
     return out_rows, len(merged_keys), False
 
 
+def min_refs(category):
+    return 1 if category in ('human_review', 'info_gap') else 2
+
+
+def card_ready(item):
+    action = (item.get('action') or '').strip()
+    target = (item.get('target') or '').strip()
+    return bool(action and action not in ('无', '待定') and target and target != '待定')
+
+
 def rank(args):
     d = run_dir(args)
     idx = event_index(d)
@@ -631,14 +1233,36 @@ def rank(args):
             continue
         # 独立事件数由脚本算：不同会话/提交才算不同事件
         n = len({idx[ref]['session'] for ref in o['event_refs'] if ref in idx})
-        item = {'cluster_id': r['key'], 'independent_events': n, 'model': r['model'],
+        item = {'cluster_id': r['key'], 'independent_events': n, 'model': r['model'], 'kind': r.get('kind'),
                 'merged_from': r.get('merged_from'), **o}
+        if o['category'] in INTERNAL_PATTERNS and not card_ready(o):
+            low.append(dict(item, low_reason='缺少可执行交付物或明确落点'))
+            continue
         if o['category'].startswith('external'):
             ranked.append(item)
-        elif o['category'] == 'insufficient' or n < 2:
+        elif o['category'] == 'insufficient' or n < min_refs(o['category']):
             low.append(item)
         else:
             ranked.append(item)
+    ranked.sort(key=lambda x: (x['category'].startswith('external'), -x['independent_events']))
+    selected, quota_low = [], []
+    quota_patterns = ('repeat_work', 'ai_review')
+    for category in INTERNAL_PATTERNS:
+        category_rows = [row for row in ranked if row['category'] == category]
+        if category not in quota_patterns:
+            selected.extend(category_rows)
+            continue
+        if category == 'ai_review':
+            selected.extend(row for row in category_rows if row.get('theme'))
+            category_rows = [row for row in category_rows if not row.get('theme')]
+        if category == 'repeat_work':
+            category_rows.sort(key=lambda row: (row.get('kind') != 'change', -row['independent_events']))
+        selected.extend(category_rows[:VERIFY_PER_PATTERN])
+        for row in category_rows[VERIFY_PER_PATTERN:]:
+            quota_low.append(dict(row, low_reason=f'超出{category}核实名额'))
+    selected.extend(row for row in ranked if row['category'] not in INTERNAL_PATTERNS)
+    ranked = selected
+    low.extend(quota_low)
     ranked.sort(key=lambda x: (x['category'].startswith('external'), -x['independent_events']))
     write_jsonl(os.path.join(d, 'ranked.jsonl'), ranked)
     write_jsonl(os.path.join(d, 'low.jsonl'), low)
@@ -782,7 +1406,7 @@ def later_changes(since_ts):
 
 def expand(ev):
     """取更完整的原文：会话消息加上下文（前一条 assistant 和后一条 assistant 的开头）。"""
-    out = {k: ev[k] for k in ('ref', 'source', 'date')}
+    out = {k: ev[k] for k in ('ref', 'source', 'date', 'scope', 'subject', 'paths', 'path') if k in ev}
     out['origin_ref'] = None
     if ev['source'] == 'session' and ev.get('msg_id'):
         con = sqlite3.connect(f'file:{STATE_DB}?mode=ro', uri=True)
@@ -790,11 +1414,17 @@ def expand(ev):
                            "and content!='' order by id desc limit 1", (ev['session'], ev['msg_id'])).fetchone()
         nxt = con.execute("select content from messages where session_id=? and id>? and role='assistant' "
                           "and content!='' order by id limit 1", (ev['session'], ev['msg_id'])).fetchone()
-        con.close()
+        text = ev['text']
         ctx = []
+        if ev.get('kind') == 'intervention':
+            raw = con.execute("select content from messages where session_id=? and id=? and role='user'",
+                              (ev['session'], ev['msg_id'])).fetchone()
+            ctx.append(f'复盘线索：{text}')
+            text = (safe_text(clean_user_text(raw[0]), 600) or '[原文不可用]') if raw else '[原文不可用]'
+        con.close()
         for label, row in (('助手上一条', prev), ('用户', None), ('助手回复', nxt)):
             if label == '用户':
-                ctx.append(f'用户：{ev["text"]}')
+                ctx.append(f'用户：{text}')
             elif row:
                 s = safe_text(row[0], 400)
                 ctx.append(f'{label}：{s}' if s is not None else f'{label}：[疑似凭据，已拦截]')
@@ -939,7 +1569,7 @@ def resolve_candidate(ledger, row, out, events, history, fixes, changes, now, re
         if issue['revision'] != revision or (fresh and out['change'] == 'worsened'):
             return 'review', issue, None
         status = 'wont_fix'
-    elif len(selected) < 2:
+    elif len(selected) < min_refs(row['category']):
         return 'review', issue, None
     elif old_status == 'open':
         if fresh and out['change'] == 'worsened':
@@ -1020,7 +1650,7 @@ def find_unranked_regressions(ledger, idx, covered_refs, now):
         return []
     proposals = []
     for ref, ev in idx.items():
-        if ref in covered_refs or ev['source'] == 'external':
+        if ref in covered_refs or ev['source'] in ('external', 'capability') or ev.get('kind') == 'correction':
             continue
         upper = get_observation(ev, now)['ts']
         terms = shingles(ev['text'][:300])
@@ -1041,7 +1671,8 @@ def verify_candidates(args, d, ledger, idx, ranked):
     revision, rules = get_rule_context()
     now = time.time()
     internal = [r for r in ranked if not r['category'].startswith('external')]
-    low = [r for r in read_jsonl(os.path.join(d, 'low.jsonl')) if r['category'] in ('pitfall', 'automation')]
+    low = [r for r in read_jsonl(os.path.join(d, 'low.jsonl')) if r['category'] in (*INTERNAL_PATTERNS, 'automation', 'pitfall')
+           and len({idx[ref]['session'] for ref in r['event_refs'] if ref in idx}) < min_refs(r['category'])]
     covered_refs = {ref for r in internal + low for ref in r['event_refs']}
     unranked = find_unranked_regressions(ledger, idx, covered_refs, now)
     candidates = [(r, {ref: get_observation(idx[ref], now) for ref in r['event_refs'] if ref in idx})
@@ -1066,6 +1697,23 @@ def verify_candidates(args, d, ledger, idx, ranked):
         if r['cluster_id'] in ranked_ids or possible_regression:
             prepared.append((0 if possible_regression else 2 if matches else 1, r, events))
     prepared.sort(key=lambda item: item[0])
+    quota_skipped = 0
+    quota_counts = Counter()
+    limited = []
+    for item in prepared:
+        category = item[1]['category']
+        if category == 'ai_review' and item[1].get('theme'):
+            limited.append(item)
+            continue
+        if category not in ('repeat_work', 'ai_review'):
+            limited.append(item)
+            continue
+        if quota_counts[category] >= VERIFY_PER_PATTERN:
+            quota_skipped += 1
+            continue
+        quota_counts[category] += 1
+        limited.append(item)
+    prepared = limited
     with cf.ThreadPoolExecutor(CONCURRENCY) as executor:
         for start in range(0, len(prepared), CONCURRENCY):
             batch = prepared[start:start + CONCURRENCY]
@@ -1075,14 +1723,15 @@ def verify_candidates(args, d, ledger, idx, ranked):
             rows.extend(batch_rows)
             checked += used
             skipped += omitted
-    return rows, skipped
+    return rows, skipped + quota_skipped
 
 
 def verify_batch(ledger, batch, idx, ordered_changes, now, revision, rules, repositories, fix_cache,
                  executor, limit, budget):
     rows, jobs, skipped = [], [], 0
     for _, r, events in batch:
-        history = {i['issue_id']: i for i in ledger.find_history(r, events)}
+        direct = bool(r.get('theme')) or (r['category'] == 'info_gap' and r.get('model') is None)
+        history = {i['issue_id']: i for i in ledger.find_history(r, events, exact_refs=direct)}
         if issue_id := r.get('regression_hint'):
             history[issue_id] = ledger.issues[issue_id]
         fixes = {}
@@ -1100,6 +1749,36 @@ def verify_batch(ledger, batch, idx, ordered_changes, now, revision, rules, repo
         payload = {k: r[k] for k in ('category', 'title', 'summary', 'layer')}
         payload['events'] = [dict(expand(idx[ref]), ts=e['ts'], ts_start=e['ts_start'], occurrence=e['occurrence'])
                              for ref, e in events.items()]
+        direct_identity = 'same' if len(history) == 1 else 'new'
+        direct_issue_id = next(iter(history)) if len(history) == 1 else None
+        if r.get('theme'):
+            out = {'prompt_version': 'verify.v6', 'verdict': 'confirmed',
+                   'independent_refs': list(events), 'layer': r['layer'],
+                   'later_change': None, 'why_not_higher': None,
+                   'suggestion': r['action'][:80], 'false_positive_risk': None,
+                   'reason': r['reason'][:60], 'identity': direct_identity, 'issue_id': direct_issue_id,
+                   'scope': r['title'][:160], 'cause': r['summary'][:160],
+                   'change': 'stable', 'covered_by': None, 'item_id': row['key']}
+            state, issue, alert = resolve_candidate(ledger, r, out, events, history, fixes, per_item,
+                                                    now, revision, payload)
+            row.update(out=out, model=None, errors=[], disposition=state,
+                       issue_id=issue['issue_id'] if issue else None, alert=alert)
+            rows.append(row)
+            continue
+        if r['category'] == 'info_gap' and r.get('model') is None:
+            out = {'prompt_version': 'verify.v6', 'verdict': 'confirmed',
+                   'independent_refs': list(events), 'layer': r['layer'],
+                   'later_change': None, 'why_not_higher': None,
+                   'suggestion': r['action'][:80], 'false_positive_risk': None,
+                   'reason': r['reason'][:60], 'identity': direct_identity, 'issue_id': direct_issue_id,
+                   'scope': r['title'][:160], 'cause': r['summary'][:160],
+                   'change': 'stable', 'covered_by': None, 'item_id': row['key']}
+            state, issue, alert = resolve_candidate(ledger, r, out, events, history, fixes, per_item,
+                                                    now, revision, payload)
+            row.update(out=out, model=None, errors=[], disposition=state,
+                       issue_id=issue['issue_id'] if issue else None, alert=alert)
+            rows.append(row)
+            continue
         if issue := get_reusable_issue(history, events, now, revision, payload, per_item, fixes):
             state, alert = ledger.display(issue)
             row.update(issue_id=issue['issue_id'], disposition=state, alert=alert)
@@ -1118,6 +1797,10 @@ def verify_batch(ledger, batch, idx, ordered_changes, now, revision, rules, repo
     for row, events, history, fixes, changes, payload, future in jobs:
         out, model, errors = future.result()
         if out:
+            if row['map']['category'] == 'repeat_work' and row['map'].get('kind') == 'change':
+                out = dict(out, independent_refs=list(events))
+            if row['map'].get('theme'):
+                out = dict(out, independent_refs=list(events))
             out['item_id'] = row['key']
         row.update(out=out, model=model, errors=errors)
         if not out:
@@ -1274,13 +1957,95 @@ def usage_section(d, leader_session):
     return out
 
 
+TYPE_NAMES = {'repeat_work': '重复劳动', 'human_review': '人工 review', 'ai_review': 'AI review',
+              'info_gap': '人工干预'}
+
+
+def select_top_rows(rows, limit, gap_line=None):
+    queues = {category: [] for category in ('human_review', 'info_gap', 'repeat_work', 'gap', 'ai_review', 'other')}
+    if gap_line:
+        queues['gap'].append(gap_line)
+    for row in rows:
+        queues.get(row['map']['category'], queues['other']).append(row)
+    return [queue[i] for i in range(limit) for queue in queues.values() if i < len(queue)][:limit]
+
+
+def format_table_cell(value):
+    return ' '.join(str(value).split()).replace('|', '&#124;')
+
+
+def get_card_fields(row):
+    out, item = row.get('out') or {}, row['map']
+    return (TYPE_NAMES.get(item['category'], item['category']),
+            out.get('suggestion') or item.get('action') or '见前次核实', item.get('target') or '待定')
+
+
+def get_action_card_sections(row):
+    """读取 map.v6 字段；旧 items/verified 产物使用稳定的报告 fallback。"""
+    out, item = row.get('out') or {}, row['map']
+    action = item.get('action') or '见前次核实'
+    target = item.get('target') or '待定'
+    return {
+        'title': item.get('verified_title') or item.get('title') or '未命名行动卡',
+        'background': item.get('background') or item.get('summary') or out.get('cause') or item.get('verified_summary') or '未记录背景',
+        'impact': item.get('impact') or f'{action}；落到：{target}',
+        'benefit': item.get('benefit') or '减少该类问题再次发生',
+        'side_effects': item.get('side_effects') or '未记录明显副作用',
+        'next_step': item.get('next_step') or out.get('suggestion') or action,
+        'done_when': item.get('done_when') or '完成交付并补充验证证据',
+    }
+
+
+def group_gaps_by_repo(gaps):
+    repos = {}
+    for e in gaps:
+        repos.setdefault(e['scope'], []).append(e)
+    for entries in repos.values():
+        entries.sort(key=lambda e: e['subject'])
+        entries.sort(key=lambda e: e['date'], reverse=True)
+    return repos
+
+
+def format_gap_top(gaps):
+    repos = group_gaps_by_repo(gaps)
+    repo, entries = min(repos.items(), key=lambda pair: (-len(pair[1]), pair[0]))
+    collections = sorted({e['collection'] for e in entries})
+    suffix = '-'.join(re.findall(r'[a-z0-9]+', ' '.join(collections).lower()))[:20] or digest(collections)[:8]
+    latest = entries[0]
+    n = len(entries)
+    action = format_table_cell(f"给 {repo} 接入 {n} 项（最新 {latest['subject']} {latest['date']}）")
+    return f'| GAP-{suffix} | 落地缺口 | {action} | {format_table_cell(repo)} | {n} | 新增 |'
+
+
+def render_gaps(gaps):
+    lines = ['## 落地缺口']
+    if not gaps:
+        return lines + ['无']
+    lines += ['| 仓库 | 未接入的能力（上线日期） | 数量 |', '|---|---|---|']
+    for repo, entries in sorted(group_gaps_by_repo(gaps).items()):
+        details = '、'.join(f"{e['subject']}（{e['date']}）" for e in entries)
+        lines.append(f"| {format_table_cell(repo)} | {format_table_cell(details)} | {len(entries)} |")
+    return lines
+
+
+def render_traces(rows):
+    lines = ['## 任务复盘']
+    if not rows:
+        return lines + ['无']
+    lines += ['| 会话 | 任务 | 结果 | 干预 |', '|---|---|---|---|']
+    for out in sorted(rows, key=lambda row: (-len(row['interventions']), row['session_id']))[:30]:
+        sid = format_table_cell(out['session_id'][:24])
+        task = format_table_cell(out['task'])
+        lines.append(f"| {sid} | {task} | {out['outcome']} | {len(out['interventions'])} |")
+    return lines
+
+
 def render(args):
     d = run_dir(args)
     idx = event_index(d)
     with open(os.path.join(d, 'meta.json'), encoding='utf-8') as f:
         meta = json.load(f)
     ver = read_jsonl(os.path.join(d, 'verified.jsonl'))
-    items = read_jsonl(os.path.join(d, 'items.jsonl'))
     low = read_jsonl(os.path.join(d, 'low.jsonl'))
     verify_state = read_jsonl(os.path.join(d, 'verify-state.jsonl'))
     state = verify_state[0] if verify_state else {'incomplete': True, 'pending': []}
@@ -1303,37 +2068,73 @@ def render(args):
            and r['map']['category'].startswith('external')]
     weak = [r for r in ok if r.get('disposition') == 'review'
             or (r.get('out') and r['out']['verdict'] == 'insufficient')]
-    calls = sum(1 for r in items + ver if r.get('model'))
-    fails = sum(r['status'] != 'ok' for r in items + ver) + int(state.get('ledger_error', False))
+    usage = read_jsonl(os.path.join(d, 'usage.jsonl'))
+    calls = len(usage)
+    fails = sum(not u['ok'] for u in usage) + int(state.get('ledger_error', False))
+    n_clusters = len(read_jsonl(os.path.join(d, 'clusters.jsonl')))
+    source_counts = ' / '.join(f"{name} {meta['by_source'].get(name, 0)}" for name in SOURCE_COUNTS.values())
+    gaps = [e for e in idx.values() if e.get('kind') == 'gap']
+    recent_gaps = [e for e in gaps if meta['window_start'] <= e['date'] <= meta['window_end']]
+    top = select_top_rows(conf, 5, format_gap_top(recent_gaps) if recent_gaps else None)
+    traces = [r['out'] for r in read_jsonl(os.path.join(d, 'traces.jsonl')) if r['status'] == 'ok']
+    trace_meta_path = Path(d, 'trace-meta.json')
+    trace_meta = json.loads(trace_meta_path.read_text(encoding='utf-8')) if trace_meta_path.exists() else {}
     counts = {kind: sum(r['disposition'] == kind for r in conf) for kind in labels}
     warning = ' · 核实不完整' if state['incomplete'] else ''
-    prompt_versions = ' / '.join(read_prompt_schema(name)['$id'] for name in (MAP_PROMPT, VERIFY_PROMPT, GROUP_PROMPT))
+    prompt_versions = ' / '.join(read_prompt_schema(name)['$id'] for name in (MAP_PROMPT, VERIFY_PROMPT, GROUP_PROMPT, TRACE_PROMPT))
     L = [f"# 健康体检 · {os.path.basename(d)} · 新增 {counts['new']} 条 / 回归 {counts['regression']} 条 / 影响扩大 {counts['worsened']} 条{warning}{{FLAGS}}", '',
          f"> 窗口 {meta['window_start']}–{meta['window_end']}｜会话 {meta['sessions']}｜"
-         f"修复类提交 {meta['by_source'].get('git_fix_commits', 0)}｜簇 {len(items)}｜模型调用 {calls}｜失败 {fails}｜"
-         f"prompt {prompt_versions}", '', '## 结论', '{CONCLUSION}', '', '## 需要你看的（Top 5）',
-         '| # | 类别 | 一句话 | 独立事件数 | 建议层级 | 状态 |', '|---|---|---|---|---|---|']
-    for r in conf[:5]:
-        o = r.get('out') or {}
-        n = len({idx[x]['session'] for x in o.get('independent_refs', []) if x in idx})
-        L.append(f"| {r['issue_id']} | {r['map']['category']} | {r['map'].get('verified_title', r['map']['title'])} | {n or '沿用核实'} | {o.get('layer', r['map']['layer'])} | {labels[r['disposition']]} |")
-    if not conf:
-        L.append('| — | — | 核实不完整 | — | — | — |' if state['incomplete'] else '| — | — | 无 | — | — | — |')
-    L += ['', '## 条目']
+         f"复盘 {len(traces)}/{trace_meta.get('in', len(traces))} 会话｜缓存命中 {trace_meta.get('cache_hits', 0)}｜"
+         f"干预 {sum(e.get('kind') == 'intervention' for e in idx.values())}｜"
+         f"{source_counts}｜评审回看 {meta.get('review_window_start') or '—'}｜簇 {n_clusters}｜模型调用 {calls}｜失败 {fails}｜"
+         f"prompt {prompt_versions}", f"> 未接入：{'、'.join(meta.get('not_connected', NOT_CONNECTED))}",
+         '', '## 结论', '{CONCLUSION}', '', '## 需要你看的（Top 5）',
+         '| # | 类型 | 做什么 | 落到哪 | 证据数 | 状态 |', '|---|---|---|---|---|---|']
+    top_lines = []
+    for r in top:
+        if isinstance(r, str):
+            top_lines.append(r)
+            continue
+        o, m = r.get('out') or {}, r['map']
+        refs = o.get('independent_refs', m.get('event_refs', []))
+        n = count_sessions(idx[ref] for ref in refs if ref in idx)
+        kind, action, target = map(format_table_cell, get_card_fields(r))
+        top_lines.append(f"| {r['issue_id']} | {kind} | {action} | {target} | {n or '沿用核实'} | {labels[r['disposition']]} |")
+    L += top_lines or ['| — | — | 核实不完整 | — | — | — |' if state['incomplete'] else '| — | — | 无 | — | — | — |']
+    L += ['', '## 行动卡']
     for r in conf:
         o, m = r.get('out') or {}, r['map']
+        kind, action, target = get_card_fields(r)
+        card = get_action_card_sections(r)
+        refs = o.get('independent_refs', m.get('event_refs', []))
         ev = []
-        for x in o.get('independent_refs', []):
-            e = idx.get(x, {})
-            loc = e.get('sha', '')[:10] if e.get('source') == 'git' else e.get('session', '')[:24]
-            ev.append(f"`{x}`（{e.get('source')} {loc}，{e.get('date')}）")
-        L += [f"### [{r['issue_id']}] {m.get('verified_title', m['title'])}", f"- 现象：{m.get('verified_summary', m['summary'])}",
-              f"- 证据：{'、'.join(ev) or '沿用台账已核实证据'}",
-              f"- 建议：{o.get('suggestion') or '见前次核实'}",
-              f"- 状态：{labels[r['disposition']]}", '']
+        for ref in refs:
+            if ref not in idx:
+                continue
+            e = idx[ref]
+            loc = e['session']
+            if e['source'] == 'git':
+                loc = f"{e.get('repo', e.get('scope', ''))} {e['sha'][:10]}"
+            elif e['source'] == 'review':
+                loc = f"{e['scope']} {e['path']}"
+            elif e.get('msg_id') is not None:
+                loc += f" #{e['msg_id']}"
+            ev.append(f"`{ref}`（{e['source']} {loc}，{e['date']}）")
+        evidence = '、'.join(ev) or '沿用台账已核实证据'
+        L += [f"### [{r['issue_id']}] {card['title']}",
+              '#### 标题', card['title'],
+              '#### 背景', card['background'],
+              '#### 影响范围', card['impact'],
+              '#### 收益', card['benefit'],
+              '#### 副作用与取舍', card['side_effects'],
+              '#### 下一步与完成条件', f"- 下一步：{card['next_step']}",
+              f"- 完成条件：{card['done_when']}",
+              '#### 证据与状态', f'- 类型：{kind}', f'- 证据：{evidence}',
+              f"- 状态：{labels[r['disposition']]}",
+              f"- 机器状态：{r.get('status', 'unknown')} / {r.get('disposition', 'unknown')}", '']
     if not conf:
         L += ['无已核实的新发现。' if not state['incomplete'] else '本次未完成核实。', '']
-    L += ['## 待处理（已证实，未修）']
+    L += render_gaps(gaps) + [''] + render_traces(traces) + ['', '## 待处理（已证实，未修）']
     for issue in state.get('pending', []):
         L.append(f"- [{issue['issue_id']}] {issue['title']}｜{issue['scope']}｜{issue['cause']}")
     L += ['', '## 本次排除（不进 Top 5）']
@@ -1360,13 +2161,14 @@ def render(args):
     handled = {r['key'] for r in ok}
     for r in low:
         if r['cluster_id'] not in handled:
-            L.append(f"- {r['title']}（判定为 {r['category']}，独立事件 {r['independent_events']}）")
+            reason = r.get('low_reason') or f"独立事件 {r['independent_events']}，证据门限未满足"
+            L.append(f"- {r['title']}（判定为 {r['category']}，{reason}）")
     if not weak and not any(r['cluster_id'] not in handled for r in low):
         L.append('无')
     L += ['', '## Token 消耗'] + usage_section(d, args.leader_session)
     L += ['', '## 本次运行异常', '{ANOMALIES}', '']
     md = '\n'.join(L)
-    alerts = [(r['issue_id'], r['alert']) for r in conf[:5]]
+    alerts = [(r['issue_id'], r['alert']) for r in top if not isinstance(r, str)]
     manifest = {'top_digest': get_top_digest(section(md, '需要你看的（Top 5）'), alerts), 'alerts': alerts}
     write_atomic_text(os.path.join(d, 'report.md'), md + '\n<!-- health-scan-alerts ' + json.dumps(manifest) + ' -->\n')
     receipt('render', 'partial' if state['incomplete'] else 'ok',
@@ -1491,7 +2293,7 @@ def deliver(args):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('cmd', choices=['collect', 'cluster', 'map', 'rank', 'verify', 'sample', 'render', 'deliver', 'decide'])
+    ap.add_argument('cmd', choices=['collect', 'trace', 'cluster', 'map', 'rank', 'verify', 'sample', 'render', 'deliver', 'decide'])
     ap.add_argument('--issue-id', help='decide：报告里的 HS 编号')
     ap.add_argument('--by', help='decide：决定人')
     ap.add_argument('--reason', help='decide：决定的依据，范围沿用该问题记录')
@@ -1499,6 +2301,7 @@ def main():
     ap.add_argument('--evidence', help='decide：已生效修复的证据引用，和 --fixed-at 一起提供')
     ap.add_argument('--run-dir')
     ap.add_argument('--days', type=int, default=7)
+    ap.add_argument('--until', type=dt.date.fromisoformat, metavar='YYYY-MM-DD', help='collect：含该日本地时间')
     ap.add_argument('--top', type=int, default=None)
     ap.add_argument('--threshold', type=float, default=0.3)
     ap.add_argument('--budget', type=int, default=1_500_000, help='本步模型调用 total_tokens 上限')
@@ -1508,8 +2311,8 @@ def main():
     ap.add_argument('--leader-session', help='cron 运行时传 leader 会话 id，按 state.db 计入它的 token')
     args = ap.parse_args()
     if args.top is None:
-        args.top = 60 if args.cmd == 'cluster' else 10
-    {'collect': collect, 'cluster': cluster, 'map': map_, 'rank': rank, 'verify': verify,
+        args.top = 60 if args.cmd in ('cluster', 'verify') else 10
+    {'collect': collect, 'trace': trace, 'cluster': cluster, 'map': map_, 'rank': rank, 'verify': verify,
      'sample': sample, 'render': render, 'deliver': deliver, 'decide': decide}[args.cmd](args)
 
 

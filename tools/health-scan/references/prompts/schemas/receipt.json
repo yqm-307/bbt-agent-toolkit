@@ -13,6 +13,7 @@
   "stage": {
    "enum": [
     "collect",
+    "trace",
     "cluster",
     "map",
     "rank",
@@ -50,6 +51,8 @@
      "type": "integer",
      "minimum": 0
     },
+    "cache_hits": {"type": "integer", "minimum": 0},
+    "interventions": {"type": "integer", "minimum": 0},
     "intercepted": {
      "type": "integer",
      "minimum": 0
@@ -81,6 +84,8 @@
    "type": "integer",
    "minimum": 0
   },
+  "median_skeleton_chars": {"type": "number", "minimum": 0},
+  "cache_path": {"type": "string"},
   "duration_s": {
    "type": "number"
   },
