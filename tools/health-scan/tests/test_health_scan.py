@@ -265,6 +265,19 @@ class TestIssueLifecycle(unittest.TestCase):
         self.assertIn(hs.digest('sess-r'), occurrences)
 
 
+class TestReceiptSchema(unittest.TestCase):
+    def test_decide_receipt_stage_is_valid(self):
+        with open(os.path.join(hs.PROMPTS, 'schemas', 'receipt.json'), encoding='utf-8') as f:
+            schema = json.load(f)
+        jsonschema.validate({
+            'stage': 'decide',
+            'status': 'ok',
+            'counts': {'in': 1, 'out': 1, 'failed': 0},
+            'duration_s': 0.0,
+            'artifacts': [],
+        }, schema)
+
+
 class TestVerifyInputRobustness(unittest.TestCase):
     """low.jsonl 缺失或损坏时必须落入 ledger_error 不完整路径，而不是崩溃或假通过。"""
 

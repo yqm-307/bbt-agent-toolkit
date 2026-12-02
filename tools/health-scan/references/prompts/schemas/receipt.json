@@ -19,8 +19,9 @@
     "rank",
     "verify",
     "sample",
-   "render",
+    "render",
     "deliver",
+    "decide",
     "retry"
    ]
   },
