@@ -47,6 +47,7 @@ bbt-agent-toolkit/
 - `mwc-prompt-clean`：用户入口，快速问题按三条标准处理，规则冲突、多文件审计和行为症状进入 `references/deep-audit.md` 深度方法（原 `prompt-denoise`，已并入）。深度模式 `tests/` 离线单元测试 11 项通过（Python 3.14.9、3.11）；`scripts/extract_inventory.py` 在两份真实提示词上实跑（一份 241 句；一份带 `--follow` 共 10 个文件、2162 句，触发清单过大提示）。完整流程在 Hermes 中对一份 241 句的角色提示词实跑一次：三路子代理并行产出 39 条发现，`--verify` 查出 1 条编号错误，合并为 26 处建议；未做改前改后的行为对比。未在 macOS、Windows 或 Python 3.10、3.12、3.13 上实测。
 - [Pipeline](tools/pipeline/README.md)：用 YAML 描述可回环的流程，用脚本推进，运行状态与事件存 SQLite、读时派生；提示词规则准入是其中一条流程，`tools/pipeline/viewer.html` 提供历史查看与只读回放。agent 操作入口见 [pipeline-operations](skills/workflow/pipeline-operations/SKILL.md)。
 - [Health Scan](tools/health-scan/README.md)：用独立 SQLite 台账核实重复问题和修复回归，按独立事件与规则版本重查旧结论。
+- [Markdown 文档检查](tools/check-docs/README.md) 可独立检查相对链接，项目按需传入文档命名和 README 行数规则。
 - `mwc-chat-end`：`scripts/session_archive.py self-test` 实跑通过（Python 3.14.9）；WebApp 侧 `check` 在真实会话上运行，`hermes sessions archive` 的 `--include-open` 归档在一次性会话上实测并读回，当前会话做过归档→读回→恢复往返；压缩轮换后的回退路径与 WebUI 分支只有自检覆盖，真实 WebUI `check` / `archive` 未运行。
 - `mwc-bad-case`：`tests/test_bad_case_db.py` 实跑通过（3 项）；覆盖 SQLite 记录、查询、更新事件、软删除、恢复、过滤（含列表默认只显示待处理/处理中）和非法输入。未在真实 Hermes session 上验证压缩历史恢复、跨宿主触发或可视化前端。
 - `mwc-loop-design`：`tests/test_check_loop.py` 在仓库内及独立目录实跑通过（各 11 项）；检查不可执行的 Loop DSL 语法、节点/边引用、可达性、并发 join 和每个环的退出/阻塞条件，覆盖空输入拒绝及局部子环漏检回归。未验证真实 DAG/OMH 适配器、模型生成质量与多宿主触发。
