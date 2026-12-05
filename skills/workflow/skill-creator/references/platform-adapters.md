@@ -19,7 +19,8 @@
 
 ### 目录与索引
 
-- 所在仓库通常检查 skill 引用可解析、frontmatter `name` 唯一且与目录同名；如仓库有索引生成物（如 `skills/INDEX.md`），新增 skill 后按其命令重生成。
+- 本仓库（bbt-agent-toolkit）从根目录运行 `python3 tools/prompt-health/prompt_health.py --root . --lint-skills`（需 PyYAML），校验技能源文件的名称和 `description` 前缀；不以单技能打包校验替代仓库 lint。
+- 在其他仓库遵循目标仓规则：默认使用小写连字符名称，与目录同名并在使用仓库内唯一；核对引用可解析，按目标仓要求使用 `Use when ...` 前缀。如仓库有索引生成物（如 `skills/INDEX.md`），新增 skill 后按其命令重生成。
 - 本仓库（bbt-agent-toolkit）的引用检查：`python3 tools/prompt-health/prompt_health.py`，reference_errors 须为 0。
 
 ### SKILL.md 体量
