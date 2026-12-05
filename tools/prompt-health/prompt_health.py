@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -29,15 +30,30 @@ FM_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*\n", re.S)
 NAME_RE = re.compile(r"^name\s*:\s*(.+?)\s*$", re.M)
 RELATED_RE = re.compile(r"^related_skills\s*:\s*(.*)$", re.M)
 TOKEN_RE = re.compile(r"[a-z][a-z0-9]+(?:-[a-z0-9]+)*")
+SKILL_NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 
 
-def git_files(root: Path) -> list[str] | None:
+def git_files(root: Path, *, for_skill_lint: bool = False) -> list[str] | None:
+    cmd = ["git", "ls-files", "-z"]
+    if for_skill_lint:
+        cmd += ["--cached", "--others", "--exclude-standard"]
     try:
-        p = subprocess.run(["git", "ls-files", "-z"], cwd=root, text=True,
+        p = subprocess.run(cmd, cwd=root, text=True, env={**os.environ, "LC_ALL": "C"} if for_skill_lint else None,
                            capture_output=True, check=False)
+    except FileNotFoundError:
+        if for_skill_lint and not root.is_dir():
+            raise
+        return None
     except OSError:
+        if for_skill_lint:
+            raise
         return None
     if p.returncode != 0:
+        if for_skill_lint:
+            # Fall back only on Git's own non-repository diagnostic, not every exit 128.
+            outside = p.returncode == 128 and p.stderr.startswith("fatal: not a git repository (or any ")
+            if not outside or os.environ.get("GIT_DIR") or any(os.path.lexists(d / ".git") for d in (root, *root.parents)):
+                raise OSError(f"git ls-files 退出 {p.returncode}；无法确定技能文件清单")
         return None
     return sorted(x for x in p.stdout.split("\0") if x)
 
@@ -51,10 +67,10 @@ def in_scope(rel: str) -> bool:
     return bool(p.parts and p.parts[0] in ASSET_DIRS and p.suffix.lower() in TEXT_SUFFIXES)
 
 
-def asset_paths(root: Path) -> list[str]:
-    tracked = git_files(root)
-    if tracked is not None:
-        return [p for p in tracked if in_scope(p)]
+def asset_paths(root: Path, *, for_skill_lint: bool = False) -> list[str]:
+    paths = git_files(root, for_skill_lint=for_skill_lint)
+    if paths is not None:
+        return [p for p in paths if in_scope(p)]
     rows = []
     for path in root.rglob("*"):
         if path.is_file():
@@ -85,6 +101,12 @@ def parse_skill(path: Path, rel: str) -> tuple[str, list[str], str]:
     return name, sorted(set(related)), body
 
 
+def duplicate_skill_findings(paths_by_name: dict[str, list[str]]) -> list[dict]:
+    return [{"id": f"REF-DUPLICATE-{name}", "severity": "ERROR",
+             "path": ", ".join(paths), "detail": f"重复 skill 名称：{name}"}
+            for name, paths in paths_by_name.items() if len(paths) > 1]
+
+
 def reference_findings(root: Path) -> list[dict]:
     skills: list[tuple[str, str, list[str], str]] = []
     paths_by_name: dict[str, list[str]] = defaultdict(list)
@@ -100,10 +122,7 @@ def reference_findings(root: Path) -> list[dict]:
             continue
         skills.append((name, rel, related, body))
         paths_by_name[name].append(rel)
-    for name, paths in paths_by_name.items():
-        if len(paths) > 1:
-            findings.append({"id": f"REF-DUPLICATE-{name}", "severity": "ERROR",
-                             "path": ", ".join(paths), "detail": f"重复 skill 名称：{name}"})
+    findings.extend(duplicate_skill_findings(paths_by_name))
     names = set(paths_by_name)
     for name, rel, related, body in skills:
         for dep in related:
@@ -116,6 +135,61 @@ def reference_findings(root: Path) -> list[dict]:
             findings.append({"id": f"REF-UNDECLARED-{name}", "severity": "INFO",
                              "path": rel, "detail": "正文提及但未声明的 skill：" + ", ".join(undeclared)})
     return findings
+
+
+def lint_skills(root: Path) -> int:
+    try:
+        import yaml
+    except ModuleNotFoundError as exc:
+        if exc.name != "yaml":
+            raise
+        print("LINT ERROR: --lint-skills 需要 PyYAML", file=sys.stderr)
+        return 2
+
+    try:
+        entries = asset_paths(root, for_skill_lint=True)
+    except (OSError, UnicodeError) as exc:
+        print(f"LINT ERROR: SKILL-SCOPE Git 文件枚举失败：{exc}", file=sys.stderr)
+        return 2
+    paths = [rel for rel in entries
+             if rel.startswith("skills/") and rel.endswith("/SKILL.md") and rel.count("/") == 3]
+    if not paths:
+        print("LINT ERROR: SKILL-SCOPE 未找到 skills/<domain>/<skill-name>/SKILL.md", file=sys.stderr)
+        return 2
+
+    errors = []
+    paths_by_name: dict[str, list[str]] = defaultdict(list)
+    for rel in paths:
+        path = root / rel
+        try:
+            if path.resolve() != path:
+                raise ValueError("技能源文件及上级目录不能是符号链接")
+            match = FM_RE.match(path.read_text(encoding="utf-8"))
+            metadata = yaml.safe_load(match.group(1)) if match else None
+            if not isinstance(metadata, dict):
+                raise ValueError("需要 YAML frontmatter 映射")
+        except (OSError, ValueError, RuntimeError, yaml.YAMLError) as exc:
+            errors.append(("SKILL-FRONTMATTER", rel, str(exc)))
+            continue
+
+        name = metadata.get("name")
+        if not isinstance(name, str) or not SKILL_NAME_RE.fullmatch(name):
+            errors.append(("SKILL-NAME", rel, "name 必须是非空的小写字母、数字及单连字符分隔名称"))
+        else:
+            paths_by_name[name].append(rel)
+            if name != path.parent.name:
+                errors.append(("SKILL-DIR", rel, f"name {name!r} 必须与目录名 {path.parent.name!r} 一致"))
+
+        description = metadata.get("description")
+        if (not isinstance(description, str) or not description.startswith("Use when ")
+                or not description[len("Use when "):].strip()):
+            errors.append(("SKILL-DESCRIPTION", rel, 'description 必须以 "Use when " 开头并含触发描述'))
+
+    errors.extend((f["id"], f["path"], f["detail"]) for f in duplicate_skill_findings(paths_by_name))
+    for rule, rel, detail in errors:
+        print(f"LINT ERROR: {rule} {rel} — {detail}")
+    print(f"LINT: {len(paths)} skills, {len(errors)} errors")
+    return 1 if errors else 0
 
 
 def scan(root: Path) -> tuple[list[dict], dict, dict[str, str]]:
@@ -188,9 +262,14 @@ def main(argv=None) -> int:
     ap.add_argument("--snapshot", help="显式写入 JSON 快照")
     ap.add_argument("--check", help="与 JSON 快照比较当前语料和指标")
     ap.add_argument("--gate", action="store_true", help="只报告引用错误、体量超限和重复内容；新增命中返回 1")
+    ap.add_argument("--lint-skills", action="store_true", help="单独检查 toolkit 技能的名称和描述元数据")
     ap.add_argument("--verbose", action="store_true", help="gate 时列出 INFO 引用提示")
     args = ap.parse_args(argv)
     root = Path(args.root).expanduser().resolve()
+    if args.lint_skills:
+        if args.gate or args.report or args.snapshot or args.check or args.verbose:
+            ap.error("--lint-skills 只可与 --root 一同使用")
+        return lint_skills(root)
     findings, metrics, corpus = scan(root)
     errors = [f for f in findings if f["severity"] in {"ERROR", "WARN"}]
     if args.gate:
