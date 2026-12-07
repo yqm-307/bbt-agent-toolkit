@@ -47,23 +47,42 @@ def main(format_source=clang_format, *, wanted_version=None):
         data = subprocess.check_output(['git', *args, '-z'])
         return {Path(os.fsdecode(p)) for p in data.split(b'\0') if p}
 
-    staged_links = set()
+    index = {}
     if args.all:
         candidates = paths('ls-files')
     elif args.staged:
-        candidates = paths('diff', '--cached', '--name-only', '--diff-filter=ACMR')
+        candidates = paths('diff', '--cached', '--name-only', '--diff-filter=ACMRTU')
         entries = subprocess.check_output(['git', 'ls-files', '--stage', '-z'])
-        staged_links = {Path(os.fsdecode(entry.partition(b'\t')[2]))
-                        for entry in entries.split(b'\0') if entry.startswith(b'120000 ')}
+        for entry in entries.split(b'\0'):
+            if entry:
+                metadata, name = entry.split(b'\t', 1)
+                mode, oid, stage = metadata.split()
+                index[Path(os.fsdecode(name))] = (mode, oid, stage)
     else:
         candidates = paths('diff', '--cached', '--name-only') | paths('ls-files', '-mo', '--exclude-standard')
     files = sorted(p for p in candidates if p.suffix in CPP_EXTENSIONS and 'third-party' not in p.parts)
+    if args.staged:
+        # clang-format resolves policy by walking ancestors of each source.
+        # Reject mixed snapshots, including newly created and ignored policy files.
+        for parent in {p for path in files for p in path.parents}:
+            if parent.resolve() != parent.absolute():
+                raise ValueError(f'{parent}: staged source directory is a worktree symlink')
+            for name in ('.clang-format', '_clang-format', '.clang-format-ignore'):
+                policy = parent / name
+                record = index.get(policy)
+                if record is None and not os.path.lexists(policy):
+                    continue
+                if (record is None or record[0] not in (b'100644', b'100755') or record[2] != b'0'
+                        or policy.is_symlink() or not policy.is_file()
+                        or policy.read_bytes() != subprocess.check_output(['git', 'cat-file', 'blob', record[1]])):
+                    raise ValueError(f'{policy}: format policy differs from the Git index')
     checked, changed = 0, {}
     for path in files:
         if args.staged:
-            if path in staged_links:
-                raise ValueError(f'{path}: staged symbolic link is not a C/C++ source blob; check it with --check --all')
-            source = subprocess.check_output(['git', 'cat-file', 'blob', f':{path}'])
+            mode, oid, stage = index[path]
+            if mode not in (b'100644', b'100755') or stage != b'0' or path.is_symlink():
+                raise ValueError(f'{path}: staged check requires a regular stage-0 source and no worktree symlink')
+            source = subprocess.check_output(['git', 'cat-file', 'blob', oid])
         else:
             resolved = path.resolve()
             if resolved != path.absolute():
