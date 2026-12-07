@@ -54,8 +54,9 @@ def merge(base, update):
     return result
 
 
-def config_load(path=None):
-    c = merge(DEFAULTS, tomllib.loads(Path(path).read_text()) if path else {})
+def config_load(path=None, *, preset=None):
+    defaults = merge(DEFAULTS, tomllib.loads(Path(preset).read_text())) if preset else DEFAULTS
+    c = merge(defaults, tomllib.loads(Path(path).read_text()) if path else {})
     require(c['schema_version'] == 1, 'Unsupported schema_version')
     require(c['quality_policy'] in ('warn', 'fail'), 'Invalid quality_policy')
     require(c['scope']['include'], 'Empty scope.include')
