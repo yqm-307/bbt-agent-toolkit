@@ -1,0 +1,7 @@
+# Git 范围内的 C/C++ 格式检查
+
+需要 Python 3.9+、Git、支持 `--list-ignored` 的 clang-format 和仓内 `.clang-format`。从被检查的仓库运行 `python3 -IB <toolkit>/tools/format-cpp/format_cpp.py --check --all`。`--check --staged` 按索引读取；独立默认 formatter 对工作区已缺失的暂存文件报错，不猜其 ignore 策略。默认不锁定版本；团队可设置 `CLANG_FORMAT_VERSION`，`CLANG_FORMAT` 选择可执行文件。
+
+Python 入口 `main(format_source, *, wanted_version=None)` 接收受信代码传入的格式函数 `(binary, path, source_bytes) -> bytes | None`。`None` 表示被项目排除；项目可保持自己的宏排版、忽略处理和版本限制。不要从待检查的项目配置动态导入任意 Python。未传 `--check` 时会改工作区文件，`--staged` 仅支持只读检查。
+
+最小验证：在临时 Git 仓对同一小文件分别运行默认写回和 `--check --all`，后者应退出 0；再暂存未格式化版本、只改工作区，`--check --staged` 应退出 1。未验证 Windows 和无 Git 工作区。
