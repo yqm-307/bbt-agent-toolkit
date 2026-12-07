@@ -1,6 +1,6 @@
 # Git 范围内的 C/C++ 格式检查
 
-需要 Python 3.9+、Git、支持 `--list-ignored` 的 clang-format 和仓内 `.clang-format`。从被检查的仓库运行 `python3 -IB <toolkit>/tools/format-cpp/format_cpp.py --check --all`。`--check --staged` 检查索引中的普通源文件（含类型变化），拒绝符号链接或冲突项。相关目录的格式与忽略策略必须与索引一致；不把工作树覆盖后的结果当成暂存检查通过。独立默认 formatter 对工作区已缺失的暂存文件报错，不猜其 ignore 策略。默认不锁定版本；团队可设置 `CLANG_FORMAT_VERSION`，`CLANG_FORMAT` 选择可执行文件。
+需要 Python 3.9+、Git、支持 `--list-ignored` 的 clang-format 和仓内 `.clang-format`。从被检查的仓库运行 `python3 -IB <toolkit>/tools/format-cpp/format_cpp.py --check --all`。`--check --staged` 检查索引中的普通源文件（含类型变化），拒绝符号链接或冲突项。仓库上级目录存在格式或忽略策略时拒绝暂存检查（它不受本仓索引固定）；仓内相关目录的格式与忽略策略必须与索引一致；不把工作树覆盖后的结果当成暂存检查通过。独立默认 formatter 对工作区已缺失的暂存文件报错，不猜其 ignore 策略。默认不锁定版本；团队可设置 `CLANG_FORMAT_VERSION`，`CLANG_FORMAT` 选择可执行文件。
 
 Python 入口 `main(format_source, *, wanted_version=None)` 接收受信代码传入的格式函数 `(binary, path, source_bytes) -> bytes | None`。`None` 表示被项目排除；项目可保持自己的宏排版、忽略处理和版本限制。不要从待检查的项目配置动态导入任意 Python。未传 `--check` 时会改工作区文件，`--staged` 仅支持只读检查。
 

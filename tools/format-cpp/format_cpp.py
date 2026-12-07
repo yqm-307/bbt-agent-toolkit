@@ -62,12 +62,20 @@ def main(format_source=clang_format, *, wanted_version=None):
         candidates = paths('diff', '--cached', '--name-only') | paths('ls-files', '-mo', '--exclude-standard')
     files = sorted(p for p in candidates if p.suffix in CPP_EXTENSIONS and 'third-party' not in p.parts)
     if args.staged:
+        policy_names = ('.clang-format', '_clang-format', '.clang-format-ignore')
+        # clang and project callbacks may inherit rules even above the checkout.
+        # Those rules do not have an index blob to validate.
+        if files:
+            for ancestor in Path.cwd().parents:
+                for name in policy_names:
+                    if os.path.lexists(ancestor / name):
+                        raise ValueError(f'{ancestor / name}: external format policy is not pinned')
         # clang-format resolves policy by walking ancestors of each source.
         # Reject mixed snapshots, including newly created and ignored policy files.
         for parent in {p for path in files for p in path.parents}:
             if parent.resolve() != parent.absolute():
                 raise ValueError(f'{parent}: staged source directory is a worktree symlink')
-            for name in ('.clang-format', '_clang-format', '.clang-format-ignore'):
+            for name in policy_names:
                 policy = parent / name
                 record = index.get(policy)
                 if record is None and not os.path.lexists(policy):
