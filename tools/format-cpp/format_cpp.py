@@ -18,10 +18,11 @@ def clang_format(binary, path, source):
         raise ValueError(f'{path}: missing worktree file; supply a formatter with staged-only ignore handling')
     if subprocess.check_output([binary, '--list-ignored', '--', str(path)]).strip():
         return None
-    return subprocess.check_output([binary, f'--assume-filename={path}', '--style=file'], input=source)
+    return subprocess.check_output(
+        [binary, f'--assume-filename={path}', '--style=file', '--fail-on-incomplete-format'], input=source)
 
 
-def main(format_source=clang_format, *, wanted_version=None):
+def main(format_source=clang_format, *, wanted_version=None, exclude_path=None):
     parser = argparse.ArgumentParser(description=__doc__)
     selected = parser.add_mutually_exclusive_group()
     selected.add_argument('--all', action='store_true', help='select all tracked C/C++ files')
@@ -60,7 +61,8 @@ def main(format_source=clang_format, *, wanted_version=None):
                 index[Path(os.fsdecode(name))] = (mode, oid, stage)
     else:
         candidates = paths('diff', '--cached', '--name-only') | paths('ls-files', '-mo', '--exclude-standard')
-    files = sorted(p for p in candidates if p.suffix in CPP_EXTENSIONS and 'third-party' not in p.parts)
+    files = sorted(p for p in candidates if p.suffix in CPP_EXTENSIONS
+                   and (exclude_path is None or not exclude_path(p)))
     if args.staged:
         policy_names = ('.clang-format', '_clang-format', '.clang-format-ignore')
         # clang and project callbacks may inherit rules even above the checkout.

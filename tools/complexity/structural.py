@@ -38,22 +38,29 @@ def resolve_base(root, ref, mode):
     return commit
 
 
+def git_root_prefix(root):
+    return git(root, 'rev-parse', '--show-prefix').decode().removesuffix('\n')
+
+
 def sources(root, config, commit=None):
     scope = config['scope']
     if commit:
-        entries = git(root, 'ls-tree', '-rz', '--full-tree', commit).decode().split(chr(0))
+        prefix = git_root_prefix(root)
+        pathspec = ['--', prefix] if prefix else []
+        entries = git(root, '--literal-pathspecs', 'ls-tree', '-rz', '--full-tree', commit,
+                      *pathspec).decode().split(chr(0))
         files = {}
         for entry in filter(None, entries):
             metadata, path = entry.split(chr(9), 1)
             mode, kind, oid = metadata.split()
+            path = path.removeprefix(prefix)
             if selected(path, scope):
                 require(mode in ('100644', '100755') and kind == 'blob', 'Unsupported git source: ' + path)
                 files[path] = oid
         return files
     files = {}
     for directory, dirs, names in os.walk(root, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if d != '.git' and not Path(directory, d).is_symlink()
-                         and not any(glob_match((Path(directory, d).relative_to(root) / '_').as_posix(), p) for p in scope['exclude']))
+        dirs[:] = sorted(d for d in dirs if d != '.git' and not Path(directory, d).is_symlink())
         for name in sorted(names):
             path = (Path(directory) / name).relative_to(root).as_posix()
             if selected(path, scope):

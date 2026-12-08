@@ -1,8 +1,8 @@
 """Evidence-bound semantic scoring; assessments are inputs, not measured facts."""
 
-from common import (VERSION, AXES, require, integer, nonempty, digest, text_hash,
+from common import (VERSION, AXES, AnalysisError, require, integer, nonempty, digest, text_hash,
                     safe_path, read_text, classify)
-from structural import git
+from structural import git, git_root_prefix
 
 
 def prepare(root, unit, scenario, groups, config, rubric, base=None):
@@ -11,6 +11,7 @@ def prepare(root, unit, scenario, groups, config, rubric, base=None):
     files = []
     seen = set()
     total = 0
+    prefix = git_root_prefix(root) if base else ''
     for role, paths in groups.items():
         for path in paths:
             target = safe_path(root, path)
@@ -21,11 +22,15 @@ def prepare(root, unit, scenario, groups, config, rubric, base=None):
             content = read_text(target, limits['max_file_bytes'])
             versions = [('after', content)]
             if base:
-                tree = git(root, 'ls-tree', base, '--', path).decode().strip()
+                base_path = prefix + path
+                tree = git(root, '--literal-pathspecs', 'ls-tree', '-z', '--full-tree', base, '--', base_path)
                 if tree:
-                    metadata, tree_path = tree.split(chr(9), 1)
+                    record, end = tree.split(b'\0', 1)
+                    metadata, tree_path = record.split(b'\t', 1)
                     mode, kind, oid = metadata.split()
-                    require(tree_path == path and mode in ('100644', '100755') and kind == 'blob', 'Unsupported base context')
+                    require(not end and tree_path.decode() == base_path and mode in (b'100644', b'100755')
+                            and kind == b'blob', 'Unsupported base context')
+                    oid = oid.decode('ascii')
                     require(int(git(root, 'cat-file', '-s', oid)) <= limits['max_file_bytes'], 'Base context too large')
                     versions.append(('before', git(root, 'cat-file', 'blob', oid).decode()))
             for version, text in versions:
@@ -49,6 +54,8 @@ def validate_packet(packet, root, config):
     lookup = {}
     limits = config['limits']
     require(len(packet['files']) <= limits['max_files'] * 2, 'Packet file-count budget exceeded')
+    base = packet.get('base_revision')
+    prefix = git_root_prefix(root) if nonempty(base) else ''
     total = 0
     for f in packet['files']:
         require(f['version'] in ('before', 'after') and f['role'] in ('implementation', 'consumer', 'contract'), 'Invalid evidence role/version')
@@ -59,8 +66,9 @@ def validate_packet(packet, root, config):
         if f['version'] == 'after':
             require(text_hash(read_text(target, limits['max_file_bytes'])) == f['sha256'], 'Stale evidence: ' + f['path'])
         else:
-            require(nonempty(packet.get('base_revision')), 'Before evidence needs a base revision')
-            oid = git(root, 'rev-parse', '--verify', '--end-of-options', packet['base_revision'] + ':' + f['path']).decode().strip()
+            if not isinstance(base, str) or not base.strip():
+                raise AnalysisError('Before evidence needs a base revision')
+            oid = git(root, 'rev-parse', '--verify', '--end-of-options', base + ':' + prefix + f['path']).decode().strip()
             require(int(git(root, 'cat-file', '-s', oid)) <= limits['max_file_bytes'], 'Base evidence too large')
             require(text_hash(git(root, 'cat-file', 'blob', oid).decode()) == f['sha256'], 'Base evidence mismatch')
         key = f['version'], f['path']
