@@ -32,7 +32,7 @@ bbt-agent-toolkit/
 | `engineering` | `context-prefix-slimming`、`git-worktree-ops` |
 | `knowledge` | `decision-matrix` |
 | `workflow` | `chinese-documentation`、`harness-neutral-agent-prompts`、`pipeline-operations`、`skill-creator`、`swarm-mode` |
-| `mwc` | `mwc-bad-case`、`mwc-bro`、`mwc-chat-end`、`mwc-commonality`、`mwc-correct`、`mwc-in-your-own-words`、`mwc-loop-design`、`mwc-paradigm-check`、`mwc-prompt-clean`、`mwc-recall`、`mwc-reflect`、`mwc-reframe`、`mwc-sharpen`、`mwc-skeleton`、`mwc-teach`、`mwc-try-unblock`、`mwc-what-happened` |
+| `mwc` | `mwc-bad-case`、`mwc-bro`、`mwc-chat-end`、`mwc-commonality`、`mwc-correct`、`mwc-in-your-own-words`、`mwc-loop-design`、`mwc-paradigm-check`、`mwc-prompt-clean`、`mwc-recall`、`mwc-reflect`、`mwc-reframe`、`mwc-sharpen`、[`mwc-simplify`](skills/mwc/mwc-simplify/SKILL.md)、`mwc-skeleton`、`mwc-teach`、`mwc-try-unblock`、`mwc-what-happened` |
 
 分类仅用于导航，不改变 skill 名称。`mwc` 域收指令式快速指令，`workflow` 域收流程式编排与工作方法；判据与边界见 [AGENTS.md](AGENTS.md) §2。
 
