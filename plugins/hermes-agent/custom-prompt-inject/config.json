@@ -142,18 +142,6 @@
       ]
     },
     {
-      "id": "omh-default",
-      "slot": "omh",
-      "prompt": "prompts/omh/default.md",
-      "inject_into": [
-        "system_prompt",
-        "user_context"
-      ],
-      "when": {
-        "subagent": false
-      }
-    },
-    {
       "id": "taste-default",
       "slot": "taste",
       "prompt": "prompts/taste/default.md",
