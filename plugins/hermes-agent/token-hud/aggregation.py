@@ -1,0 +1,248 @@
+"""Pure aggregation layer for Token HUD.
+
+Events in, snapshot dict out. No filesystem, network, clock, or Hermes
+imports — unit-testable without an engine. Adapted from hermes-perf-hud (MIT),
+with per-call history added for the sparkline and the panel metrics cut down
+to the token-hud spec.
+
+Metric contract
+---------------
+``tps_core``
+    ``sum(output_tokens) / sum(api_duration)`` over the last 10 completed API
+    calls — the same window and arithmetic as Hermes' own CLI status bar.
+
+``ttft_ms``
+    ``(first_chunk_at - started_at)`` per call, milliseconds. Median over the
+    session's samples is what the panel shows.
+
+Interrupted/errored calls never contribute tokens or TPS samples (their usage
+is absent), matching the "中断不计" rule.
+"""
+
+from __future__ import annotations
+
+import time
+from collections import deque
+from typing import Any, Deque, Optional
+
+CORE_WINDOW = 10
+CALL_HISTORY = 24
+# TTFT samples feed one median; an unbounded list would grow for the lifetime
+# of the gateway and get fully sorted on every snapshot. 256 newest samples
+# are plenty for a stable median and keep the sort cost constant.
+TTFT_SAMPLES = 256
+
+
+def _num(value: Any) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _int(value: Any) -> int:
+    return int(_num(value))
+
+
+def _ratio(numerator: float, denominator: float) -> Optional[float]:
+    return numerator / denominator if denominator > 0 else None
+
+
+def _round(value: Optional[float], digits: int = 1) -> Optional[float]:
+    return None if value is None else round(value, digits)
+
+
+def _percentile(values: Any, q: float) -> Optional[float]:
+    if not values:
+        return None
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return ordered[0]
+    pos = (len(ordered) - 1) * q
+    low = int(pos)
+    high = min(low + 1, len(ordered) - 1)
+    return ordered[low] + (ordered[high] - ordered[low]) * (pos - low)
+
+
+class SessionAggregate:
+    """Performance counters for one session. Not thread-safe; the hook layer
+    owns the lock."""
+
+    def __init__(self, session_id: str = "") -> None:
+        self.session_id = session_id
+        self._core_window: Deque[tuple[float, float]] = deque(maxlen=CORE_WINDOW)
+        # Per-call sparkline history: {"tps", "ttft"} per completed call.
+        self._calls: Deque[dict[str, Any]] = deque(maxlen=CALL_HISTORY)
+        self.llm_calls = 0
+        self.api_errors = 0
+        self.input_tokens = 0
+        self.output_tokens = 0
+        self.cache_read_tokens = 0
+        self.cache_write_tokens = 0
+        self.reasoning_tokens = 0
+        self.total_api_ms = 0.0
+        self.total_output_tokens = 0
+        self.ttft_ms: Deque[float] = deque(maxlen=TTFT_SAMPLES)
+        self.model = ""
+        self.provider = ""
+        self.first_at: Optional[float] = None
+        self.last_at: Optional[float] = None
+        # Composition of the most recent completed call — the current context
+        # window occupancy: cache_read is the reused prefix, input the fresh
+        # prompt, output what the model appended on top.
+        self.last_call: Optional[dict[str, Any]] = None
+
+    # ---------------------------------------------------------------- events
+
+    def note_model(self, model: str = "", provider: str = "") -> None:
+        if model:
+            self.model = model
+        if provider:
+            self.provider = provider
+
+    def on_api_success(
+        self,
+        *,
+        usage: Optional[dict[str, Any]] = None,
+        api_duration: float = 0.0,
+        started_at: Optional[float] = None,
+        ended_at: Optional[float] = None,
+        first_chunk_at: Optional[float] = None,
+        model: str = "",
+        provider: str = "",
+        response_model: str = "",
+    ) -> None:
+        usage = usage if isinstance(usage, dict) else {}
+        duration = max(0.0, _num(api_duration))
+        # Same presence rule on the output side: a zero-token completion is a
+        # real measurement, not a missing field.
+        if "output_tokens" in usage:
+            out_tokens = _int(usage.get("output_tokens"))
+        else:
+            out_tokens = _int(usage.get("completion_tokens"))
+        cr_tokens = _int(usage.get("cache_read_tokens"))
+        cw_tokens = _int(usage.get("cache_write_tokens"))
+        rsn_tokens = _int(usage.get("reasoning_tokens"))
+        # Field-presence, not truthiness: a fully cache-hit call reports
+        # input_tokens=0, and an `or` fallback to prompt_tokens would resurrect
+        # the cached volume as fresh input. When only prompt_tokens exists
+        # (bare providers), subtract the known cache slices so the three
+        # prompt buckets stay disjoint.
+        if "input_tokens" in usage:
+            in_tokens = _int(usage.get("input_tokens"))
+        elif "prompt_tokens" in usage:
+            in_tokens = max(0, _int(usage.get("prompt_tokens")) - cr_tokens - cw_tokens)
+        else:
+            in_tokens = 0
+
+        self.llm_calls += 1
+        self.output_tokens += out_tokens
+        self.input_tokens += in_tokens
+        self.cache_read_tokens += cr_tokens
+        self.cache_write_tokens += cw_tokens
+        self.reasoning_tokens += rsn_tokens
+        self.total_api_ms += duration * 1000.0
+        self._core_window.append((out_tokens, duration))
+        self.total_output_tokens += out_tokens
+
+        # Hermes CanonicalUsage: input_tokens is the FRESH (uncached) prompt —
+        # cache_read/cache_write are disjoint slices of the same prompt. The
+        # context the model saw this call is input+cache_read+cache_write+output.
+        self.last_call = {
+            "input": in_tokens,
+            "cache_read": cr_tokens,
+            "cache_write": cw_tokens,
+            "reasoning": rsn_tokens,
+            "output": out_tokens,
+        }
+
+        ttft = None
+        if first_chunk_at is not None and started_at is not None:
+            ttft_val = (float(first_chunk_at) - float(started_at)) * 1000.0
+            if ttft_val > 0:
+                self.ttft_ms.append(ttft_val)
+                ttft = round(ttft_val)
+
+        self._calls.append({
+            "tps": _round(_ratio(out_tokens, duration), 1),
+            "ttft": ttft,
+        })
+
+        self._touch()
+        self.note_model(response_model or model, provider)
+
+    def on_api_error(
+        self,
+        *,
+        api_duration: float = 0.0,
+        model: str = "",
+        provider: str = "",
+        **_: Any,
+    ) -> None:
+        """Failed attempt: counts as a call, never as tokens or TPS samples."""
+        self.llm_calls += 1
+        self.api_errors += 1
+        self.total_api_ms += max(0.0, _num(api_duration)) * 1000.0
+        self._touch()
+        self.note_model(model, provider)
+
+    def on_turn(self) -> None:
+        self._touch()
+
+    def touch(self) -> None:
+        self._touch()
+
+    def _touch(self) -> None:
+        now = time.time()
+        self.first_at = now if self.first_at is None else min(self.first_at, now)
+        self.last_at = now if self.last_at is None else max(self.last_at, now)
+
+    # -------------------------------------------------------------- snapshot
+
+    def tps_core(self) -> Optional[float]:
+        if not self._core_window:
+            return None
+        tokens = sum(tokens for tokens, _ in self._core_window)
+        seconds = sum(duration for _, duration in self._core_window)
+        return _ratio(tokens, seconds)
+
+    def cache_hit_pct(self) -> Optional[float]:
+        read = self.cache_read_tokens
+        fresh = self.input_tokens
+        total = read + fresh
+        if total <= 0:
+            return None
+        return 100.0 * read / total
+
+    def total_tokens(self) -> int:
+        # CanonicalUsage.total_tokens = prompt + output; reasoning is a slice
+        # OF output (the host never counts it again), so it must not be added
+        # here. It stays visible as its own cumulative counter in the snapshot.
+        return (self.input_tokens + self.output_tokens + self.cache_read_tokens
+                + self.cache_write_tokens)
+
+    def snapshot(self) -> dict[str, Any]:
+        duration_ms = None
+        if self.first_at is not None and self.last_at is not None:
+            duration_ms = max(0.0, (self.last_at - self.first_at) * 1000.0)
+        return {
+            "session_id": self.session_id,
+            "model": self.model,
+            "provider": self.provider,
+            "tps_core": _round(self.tps_core(), 1),
+            "llm_calls": self.llm_calls,
+            "api_errors": self.api_errors,
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "cache_read_tokens": self.cache_read_tokens,
+            "cache_write_tokens": self.cache_write_tokens,
+            "reasoning_tokens": self.reasoning_tokens,
+            "total_tokens": self.total_tokens(),
+            "cache_hit_pct": _round(self.cache_hit_pct(), 1),
+            "ttft_ms": _round(_percentile(self.ttft_ms, 0.5), 0),
+            "ttft_samples": len(self.ttft_ms),
+            "last_call": self.last_call,
+            "calls": list(self._calls),
+            "duration_ms": _round(duration_ms, 0),
+            "last_at": self.last_at,
+        }
