@@ -63,18 +63,21 @@ console.log('ESM parse OK')"
 - 未在 macOS / 原生 Linux / Windows 原生桌面验证（仅 WSL dev 环境）。
 - 会话归属策略：无焦点会话时 HUD 不展示；无法归属的 `unknown` 样本不用于补充任何会话。展示数据严格按 `session_id` 匹配，切换会话时全部状态重挂载。
 - 压缩阈值虚线是配置估算（ratio×window 与 token 上限取小），不含宿主小窗口地板与 max_tokens 修正，可能与真实触发点有偏差。
-- 后端重启后内存统计清零（v1 刻意无历史文件）。
+- 持久化只覆盖计数器（token 数、时长、TTFT/TPS 样本、逐次历史），不含任何 payload；`unknown` 桶不落盘。
 
 ## 结构与边界
 
 - `__init__.py` — hook 注册（pre/post_api_request、api_request_error、post_llm_call、session 生命周期，与 plugin.yaml 的 provides_hooks 一致），全部 fail-open，只读观察。
 - `aggregation.py` — 纯聚合层：事件进 snapshot 出，无文件系统/网络依赖；仅用墙钟时间戳记会话活跃时间（用于时长显示与闲置回收），不进 token/TPS 等业务口径。
-- `runtime.py` — 内存 registry（闲置 1h 会话回收，至少保留最近两个）+ 事件桥推送 `plugin.token-hud.stats.update` + 压缩阈值解析（读 `$HERMES_HOME/config.yaml` 的 compression 节，复刻宿主最长匹配规则，30s 缓存）。
+- `runtime.py` — 内存 registry（闲置 1h 会话从内存驱逐，磁盘保留可复活）+ 持久化（`$HERMES_HOME/plugin-data/token-hud/<hash>.json`，每完成一次 API 调用原子写入一次——成功与失败路径同样落盘——end/finalize 与驱逐前强制落盘、删除会话时清理）+ 事件桥推送 `plugin.token-hud.stats.update` + 压缩阈值解析（读 `$HERMES_HOME/config.yaml` 的 compression 节，复刻宿主最长匹配规则，30s 缓存）。
 - `dashboard/plugin_api.py` — `/api/plugins/token-hud/snapshot` 首屏快照。
 - `desktop/plugin.js` — composer HUD：SDK Popover（portal 渲染，绕开 composer 卡片 overflow:hidden 裁剪），事件驱动 + 5s 快照轮询兜底；快照严格按 session_id 归属。
 - `tests/test_aggregation.py` — 聚合层单元检查。
+- `tests/test_persistence.py` — 持久化验收：冷启动读恢复、删除/归档契约、全量 reset 扫盘、全量 reset 与在途写互斥（真实线程屏障）、驱逐写失败不丢内存、驱逐 flush 后活动不驱逐、删除后事件从零开始、驱逐后经 `_mutate_live` 恢复补记、存档严格校验。
 
-安全边界：只读公开 hook，不修改 core，不存 prompt/response/tool payload，不写历史文件。
+安全边界：只读公开 hook，不修改 core，不存 prompt/response/tool payload。
+
+磁盘真实落盘内容（`$HERMES_HOME/plugin-data/token-hud/<sha256[:32]>.json`）：明文 session id、model/provider 标识、活动时间戳、token/毫秒计数器与逐次 TPS/TTFT 样本——即面板展示的全部数值，不含任何消息内容。文件名哈希化、写入原子化（唯一临时文件+rename）、存档带版本号与严格字段校验（无效整条丢弃，杂散键不进内存）。一致性收敛于单一咽喉点：aggregate() 在同一个 64 分片写锁持有内完成墓碑检查、磁盘恢复与创建发布（锁序：分片锁 → registry 锁），读路径走同一规则但从不创建空对象；驱逐的 flush+提交也在同一锁持有内，变更要么进入提取要么阻止驱逐；删除走进程内墓碑（上限 256，超出后陈旧 hook 复活是已记录的 ceiling），墓碑覆盖 unlink 失败反例；reset（单会话或全量）语义是清零后继续计量，与删除严格区分，全量 reset 持全部分片锁完成清空+扫盘；单会话 reset 的 mutation 代次前进不回零（全量 reset 后是全新对象，身份由 registry 引用比对保证）。unknown 桶不落盘，其创建只受 registry 锁保护。写盘失败时 hook 静默降级为内存态，不影响会话（驱逐时写失败则保留内存副本，不丢最新状态）；删除/清空会话时文件同步删除（软归档不删），删除失败会在 reset 响应或 stderr 留痕。单写者假设：同一 profile 一个 gateway 进程——跨进程并发写是 last-writer-wins，不做互斥。
 
 ## 署名与许可
 

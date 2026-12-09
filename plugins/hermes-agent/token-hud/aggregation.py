@@ -70,6 +70,11 @@ class SessionAggregate:
 
     def __init__(self, session_id: str = "") -> None:
         self.session_id = session_id
+        # Mutation stamp: increments on every state change and NEVER resets —
+        # the persistence layer uses it to prove "the state I wrote is the
+        # state that was evicted", and a stamp that could coincide across a
+        # reset would defeat that proof.
+        self.mod_count = 0
         self._core_window: Deque[tuple[float, float]] = deque(maxlen=CORE_WINDOW)
         # Per-call sparkline history: {"tps", "ttft"} per completed call.
         self._calls: Deque[dict[str, Any]] = deque(maxlen=CALL_HISTORY)
@@ -95,10 +100,12 @@ class SessionAggregate:
     # ---------------------------------------------------------------- events
 
     def note_model(self, model: str = "", provider: str = "") -> None:
-        if model:
+        if model and model != self.model:
             self.model = model
-        if provider:
+            self.mod_count += 1
+        if provider and provider != self.provider:
             self.provider = provider
+            self.mod_count += 1
 
     def on_api_success(
         self,
@@ -196,6 +203,85 @@ class SessionAggregate:
         now = time.time()
         self.first_at = now if self.first_at is None else min(self.first_at, now)
         self.last_at = now if self.last_at is None else max(self.last_at, now)
+        self.mod_count += 1
+
+    # ------------------------------------------------------ persistence shape
+
+    def state_dict(self) -> dict[str, Any]:
+        """Serializable counter state — everything needed to resume after a
+        gateway restart or plugin reload. Counts only: never any payload."""
+        return {
+            "session_id": self.session_id,
+            "mod_count": self.mod_count,
+            "model": self.model,
+            "provider": self.provider,
+            "llm_calls": self.llm_calls,
+            "api_errors": self.api_errors,
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "cache_read_tokens": self.cache_read_tokens,
+            "cache_write_tokens": self.cache_write_tokens,
+            "reasoning_tokens": self.reasoning_tokens,
+            "total_api_ms": self.total_api_ms,
+            "total_output_tokens": self.total_output_tokens,
+            "core_window": [[t, d] for t, d in self._core_window],
+            "ttft_ms": list(self.ttft_ms),
+            "calls": list(self._calls),
+            "last_call": self.last_call,
+            "first_at": self.first_at,
+            "last_at": self.last_at,
+        }
+
+    @classmethod
+    def from_state_dict(cls, data: dict[str, Any]) -> "SessionAggregate":
+        agg = cls(str(data.get("session_id") or ""))
+        agg.model = str(data.get("model") or "")
+        agg.provider = str(data.get("provider") or "")
+        agg.llm_calls = _int(data.get("llm_calls"))
+        agg.api_errors = _int(data.get("api_errors"))
+        agg.input_tokens = _int(data.get("input_tokens"))
+        agg.output_tokens = _int(data.get("output_tokens"))
+        agg.cache_read_tokens = _int(data.get("cache_read_tokens"))
+        agg.cache_write_tokens = _int(data.get("cache_write_tokens"))
+        agg.reasoning_tokens = _int(data.get("reasoning_tokens"))
+        agg.total_api_ms = _num(data.get("total_api_ms"))
+        agg.total_output_tokens = _int(data.get("total_output_tokens"))
+        for pair in data.get("core_window") or []:
+            try:
+                tokens, duration = pair
+                agg._core_window.append((_num(tokens), _num(duration)))
+            except (TypeError, ValueError):
+                continue
+        for sample in data.get("ttft_ms") or []:
+            agg.ttft_ms.append(_num(sample))
+        for call in data.get("calls") or []:
+            if isinstance(call, dict):
+                # Key-whitelisted: stray fields in the archive never enter the
+                # object, so they can never be written back out either.
+                clean: dict[str, Any] = {}
+                for key in ("tps", "ttft"):
+                    value = call.get(key)
+                    if isinstance(value, (int, float)) and not isinstance(value, bool) or value is None:
+                        clean[key] = value
+                agg._calls.append(clean)
+        last_call = data.get("last_call")
+        if isinstance(last_call, dict):
+            clean_call = {
+                key: _num(last_call.get(key))
+                for key in ("input", "cache_read", "cache_write", "reasoning", "output")
+                if isinstance(last_call.get(key), (int, float)) and not isinstance(last_call.get(key), bool)
+            }
+            agg.last_call = clean_call or None
+        else:
+            agg.last_call = None
+        agg.first_at = data.get("first_at") if isinstance(data.get("first_at"), (int, float)) else None
+        agg.last_at = data.get("last_at") if isinstance(data.get("last_at"), (int, float)) else None
+        # Direct assignment, never through _int's float detour: beyond 2**53
+        # the round-trip would silently corrupt the generation stamp.
+        mod_count = data.get("mod_count")
+        if isinstance(mod_count, int) and not isinstance(mod_count, bool):
+            agg.mod_count = mod_count
+        return agg
 
     # -------------------------------------------------------------- snapshot
 
@@ -227,6 +313,7 @@ class SessionAggregate:
             duration_ms = max(0.0, (self.last_at - self.first_at) * 1000.0)
         return {
             "session_id": self.session_id,
+            "mod_count": self.mod_count,
             "model": self.model,
             "provider": self.provider,
             "tps_core": _round(self.tps_core(), 1),
