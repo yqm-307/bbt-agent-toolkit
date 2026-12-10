@@ -8,8 +8,16 @@ to the token-hud spec.
 Metric contract
 ---------------
 ``tps_core``
-    ``sum(output_tokens) / sum(api_duration)`` over the last 10 completed API
-    calls — the same window and arithmetic as Hermes' own CLI status bar.
+    ``sum(output_tokens) / sum(gen_duration)`` over the last 10 measurable
+    calls, where ``gen_duration = api_duration - ttft`` — generation time
+    only, the time to first token excluded. TTFT is its own displayed metric,
+    so folding it into TPS double-counts it and drags the reading down exactly
+    on the cache-miss calls where the prompt dominates the wait; this matches
+    the generation-only direction oh-my-pi is converging on. A call whose
+    measured generation time falls below ``GEN_MIN_SECONDS`` (a fully buffered
+    or degenerate response) contributes tokens to the totals but no TPS
+    sample — a fabricated floor would be worse than a missing one. Calls with
+    no TTFT (non-streamed responses) keep their full duration.
 
 ``ttft_ms``
     ``(first_chunk_at - started_at)`` per call, milliseconds. Median over the
@@ -31,6 +39,10 @@ CALL_HISTORY = 24
 # of the gateway and get fully sorted on every snapshot. 256 newest samples
 # are plenty for a stable median and keep the sort cost constant.
 TTFT_SAMPLES = 256
+# Generation-time floor for a TPS sample: below this the measurement is noise
+# (a fully buffered response, clock slack) and a per-second rate derived from
+# it would be fiction. Same 100ms evidence floor oh-my-pi uses.
+GEN_MIN_SECONDS = 0.1
 
 
 def _num(value: Any) -> float:
@@ -149,7 +161,6 @@ class SessionAggregate:
         self.cache_write_tokens += cw_tokens
         self.reasoning_tokens += rsn_tokens
         self.total_api_ms += duration * 1000.0
-        self._core_window.append((out_tokens, duration))
         self.total_output_tokens += out_tokens
 
         # Hermes CanonicalUsage: input_tokens is the FRESH (uncached) prompt —
@@ -164,14 +175,24 @@ class SessionAggregate:
         }
 
         ttft = None
+        ttft_s = 0.0
         if first_chunk_at is not None and started_at is not None:
             ttft_val = (float(first_chunk_at) - float(started_at)) * 1000.0
             if ttft_val > 0:
                 self.ttft_ms.append(ttft_val)
                 ttft = round(ttft_val)
+                ttft_s = ttft_val / 1000.0
+
+        # Generation time only: the TTFT wait is its own metric. Below the
+        # evidence floor the call contributes no TPS sample at all.
+        gen_duration = max(0.0, duration - ttft_s)
+        per_call_tps = None
+        if gen_duration >= GEN_MIN_SECONDS:
+            self._core_window.append((out_tokens, gen_duration))
+            per_call_tps = _round(_ratio(out_tokens, gen_duration), 1)
 
         self._calls.append({
-            "tps": _round(_ratio(out_tokens, duration), 1),
+            "tps": per_call_tps,
             "ttft": ttft,
         })
 

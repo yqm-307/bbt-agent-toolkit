@@ -9,17 +9,19 @@
 | 环填充度 | 会话整体缓存命中率 `cache_read / (cache_read + input)` |
 | 环内整数 | 命中率向上取整，最大 100 |
 | 环颜色 | 命中率 ≥50% 绿色，<50% 黄色，无数据时中性灰 |
-| TPS 数字 | 近 10 次完成的 API 调用 `Σ output_tokens / Σ api_duration` |
+| TPS 数字 | 近 10 次可测调用 `Σ output_tokens / Σ (api_duration − ttft)`——纯生成时间，不含首 token 等待 |
 | TPS 颜色 | <30 红，30–80 黄，>80 绿 |
 
 面板（悬停 0.5s 展开，点击锁定，点击空白/再点环收起）：总消耗 / 输入 / 输出 / 缓存 / 调用数 / 时长摘要、TPS/TTFT/命中率水位条、逐次 TPS 趋势、上下文窗口条（最近一次调用的 token 组成 + 压缩阈值虚线）、口径脚注。
 
 口径（固定）：
 
+- TPS 只计生成时间：`api_duration − ttft`；生成时长不足 100ms 的调用（全缓冲输出等）不进 TPS 样本但 token 照常累计；非流式响应没有 TTFT，按全时长计。TTFT 已在面板单列，不重复计入 TPS——参考 oh-my-pi 状态栏收敛的 generation-only 方向
 - TTFT = 首 chunk − 请求发出，取最近 ≤256 个样本的中位数
 - 中断请求不计入完整用量
 - 总消耗与宿主 `CanonicalUsage.total_tokens` 一致：prompt（input+cache_read+cache_write）+ output；reasoning 是 output 的一部分，不重复计入（单独字段可见）
 - 跨会话回顾归外部观测层，本插件只服务当前会话
+- 已知残余偏差（客户端拆不出来）：Hermes 主机的 `api_duration` 从 retry 循环外起算且不随重试重置，重试后成功的调用其失败尝试时间也计入分母，读数偏低——这是宿主计量问题，pi 的 provider 内部重试同理
 
 ## 宿主与前置条件
 

@@ -221,12 +221,14 @@ function Spark({ calls }) {
   return jsx('div', {
     style: { display: 'flex', alignItems: 'flex-end', gap: 1.5, height: 22, marginTop: 2 },
     children: rows.map((c, i) => {
-      const v = c && typeof c.tps === 'number' ? c.tps : 0
+      const v = c && typeof c.tps === 'number' ? c.tps : null
+      // null = unmeasurable (fully buffered / below evidence floor): a dim
+      // stub, not a red zero — it is missing data, not a slow call.
       return jsx('i', {
         style: {
           flex: 1, borderRadius: 1, minHeight: 2,
-          height: `${Math.max(Math.min(v / 150, 1) * 100, 4)}%`,
-          background: tpsColor(v),
+          height: v === null ? '12%' : `${Math.max(Math.min(v / 150, 1) * 100, 4)}%`,
+          background: v === null ? 'rgba(140,140,140,.25)' : tpsColor(v),
           transition: 'height 1s cubic-bezier(.22,1,.36,1), background .6s',
         },
       }, i)
@@ -355,7 +357,7 @@ function Panel({ snap, pinned }) {
       jsx(ContextBar, { snap }),
       jsx('div', {
         style: { opacity: 0.4, fontSize: 9.5, marginTop: 8, lineHeight: 1.55 },
-        children: `tps = Σout÷Σapi（近10次）· ttft = 首chunk−请求发出 · 命中率 = cache_read÷(cache_read+input) · 缓存合计含读 ${mega(snap.cache_read_tokens || 0)}M 写 ${mega(snap.cache_write_tokens || 0)}M · 中断不计`,
+        children: `tps = Σout÷Σ(时长−ttft)（近10次）· ttft = 首chunk−请求发出 · 命中率 = cache_read÷(cache_read+input) · 缓存合计含读 ${mega(snap.cache_read_tokens || 0)}M 写 ${mega(snap.cache_write_tokens || 0)}M · 中断不计`,
       }),
     ],
   })

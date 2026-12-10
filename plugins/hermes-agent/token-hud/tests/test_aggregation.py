@@ -44,8 +44,8 @@ def check(name, cond, detail=""):
     if not cond:
         errors.append(f"{name}: {detail}")
 
-# TPS window: sum(out)/sum(dur) over all 5 = 6800/115 = 59.13
-check("tps_core", abs(snap["tps_core"] - 59.1) < 0.15, f"got {snap['tps_core']}")
+# TPS window: generation time only — Σout/Σ(dur−ttft) = 6800/106.7 = 63.73
+check("tps_core", abs(snap["tps_core"] - 63.7) < 0.15, f"got {snap['tps_core']}")
 # llm_calls includes the error
 check("llm_calls", snap["llm_calls"] == 6, f"got {snap['llm_calls']}")
 check("api_errors", snap["api_errors"] == 1, f"got {snap['api_errors']}")
@@ -56,10 +56,10 @@ check("input_tokens", snap["input_tokens"] == 185000, f"got {snap['input_tokens'
 check("cache_hit_pct", abs(snap["cache_hit_pct"] - 68.5) < 0.2, f"got {snap['cache_hit_pct']}")
 # ttft median of [1500,1800,2200,1200,1600] = 1600
 check("ttft_ms", snap["ttft_ms"] == 1600, f"got {snap['ttft_ms']}")
-# per-call history: 5 entries, fast/slow variety
+# per-call history: 5 entries, fast/slow variety — per-call tps is generation-only too
 check("calls_len", len(snap["calls"]) == 5, f"got {len(snap['calls'])}")
-check("calls_tps", abs(snap["calls"][0]["tps"] - 100.0) < 0.1, f"got {snap['calls'][0]}")
-check("calls_slow", abs(snap["calls"][3]["tps"] - 12.0) < 0.1, f"got {snap['calls'][3]}")
+check("calls_tps", abs(snap["calls"][0]["tps"] - 108.1) < 0.1, f"got {snap['calls'][0]}")
+check("calls_slow", abs(snap["calls"][3]["tps"] - 12.6) < 0.1, f"got {snap['calls'][3]}")
 check("calls_ttft", snap["calls"][0]["ttft"] == 1500, f"got {snap['calls'][0]}")
 # total: host arithmetic prompt+output; reasoning is inside output, not added
 # again. samples: input 185000 + cache_read 403000 + cache_write 20000 + output 6800
@@ -105,6 +105,30 @@ check("ring_cap", len(S.snapshot()["calls"]) == 24, f"got {len(S.snapshot()['cal
 lc = S.snapshot()["last_call"]
 check("last_call", lc is not None and lc["output"] == 100 and lc["input"] == 10 and lc["cache_read"] == 0,
       f"got {lc}")
+
+# --- generation-time floor and non-streamed shapes ---
+# 4) fully buffered output: generation time below the 100ms evidence floor —
+#    the call contributes tokens but no TPS sample, in the window or the
+#    sparkline.
+S5 = agg.SessionAggregate("s5")
+S5.on_api_success(
+    usage={"input_tokens": 100, "output_tokens": 50},
+    api_duration=1.0, started_at=1.0, first_chunk_at=1.97,  # gen = 0.03s
+)
+s5 = S5.snapshot()
+check("floor_no_window_sample", s5["tps_core"] is None, f"got {s5['tps_core']}")
+check("floor_sparkline_null", s5["calls"][0]["tps"] is None, f"got {s5['calls'][0]}")
+check("floor_tokens_kept", s5["output_tokens"] == 50, f"got {s5['output_tokens']}")
+# 5) non-streamed response: no first_chunk_at, the full duration stands as
+#    generation time.
+S6 = agg.SessionAggregate("s6")
+S6.on_api_success(
+    usage={"input_tokens": 100, "output_tokens": 300},
+    api_duration=6.0,
+)
+s6 = S6.snapshot()
+check("nonstream_tps", abs(s6["tps_core"] - 50.0) < 0.1, f"got {s6['tps_core']}")
+check("nonstream_ttft_none", s6["calls"][0]["ttft"] is None, f"got {s6['calls'][0]}")
 
 if errors:
     print("FAILURES:")

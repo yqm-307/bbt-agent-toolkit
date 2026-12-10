@@ -40,7 +40,8 @@ check("cold_start_read_restore", snap is not None and snap["input_tokens"] == 10
       f"got {snap and snap['input_tokens']}")
 check("cold_start_restores_cache", snap is not None and snap["cache_read_tokens"] == 9000,
       f"got {snap and snap['cache_read_tokens']}")
-check("cold_start_restores_tps", snap is not None and abs(((snap or {}).get("tps_core") or 0) - 50.0) < 0.1,
+# generation-only: 500 / (10.0 − 1.5 ttft) = 58.8
+check("cold_start_restores_tps", snap is not None and abs(((snap or {}).get("tps_core") or 0) - 58.8) < 0.1,
       f"got {snap and snap.get('tps_core')}")
 
 # no file → no ghost entry, no creation
