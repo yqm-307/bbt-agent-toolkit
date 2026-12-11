@@ -1,7 +1,7 @@
-"""Shared runtime: the one live registry both halves of token-hud talk to.
+"""Shared runtime for the hook writer and the dashboard snapshot reader.
 
-The hook layer feeds events in; the dashboard API reads snapshots. Same
-fixed-name-module trick as perf-hud so both files share one instance.
+The fixed module name shares the registry within a process. The dashboard
+snapshot reads disk directly because it may run outside the hook process.
 
 Persistence: one small JSON per session under the plugin's own data dir,
 written once per completed api call (success or error) and deleted with the
@@ -231,8 +231,9 @@ def _drop_persisted(session_id: str) -> bool:
         return False
 
 
-def _load_persisted(session_id: str) -> Optional[SessionAggregate]:
-    """Restore one session from disk, or None on any doubt.
+def _load_persisted(session_id: str, *, strict: bool = False) -> Optional[SessionAggregate]:
+    """Restore an exact session. The HTTP reader distinguishes unreadable
+    state from a missing archive; the hook stays fail-open.
 
     Validation is all-or-nothing by design: a file with a wrong version, a
     mismatched session id, non-numeric counters or malformed history is
@@ -241,18 +242,16 @@ def _load_persisted(session_id: str) -> Optional[SessionAggregate]:
     if not session_id or session_id == "unknown":
         return None
     try:
-        path = _state_path(session_id)
-        if not path.is_file():
-            return None
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            return None
-        if data.get("v") != _STATE_VERSION or data.get("session_id") != session_id:
-            return None
-        if not _state_fields_sane(data):
-            return None
+        data = json.loads(_state_path(session_id).read_text(encoding="utf-8"))
+        if (not isinstance(data, dict) or data.get("v") != _STATE_VERSION
+                or data.get("session_id") != session_id or not _state_fields_sane(data)):
+            raise ValueError("invalid token-hud archive")
         return aggregation.SessionAggregate.from_state_dict(data)
-    except Exception:
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, RecursionError):
+        if strict:
+            raise
         return None
 
 
@@ -304,6 +303,9 @@ def _state_fields_sane(data: dict[str, Any]) -> bool:
         for key in ("input", "cache_read", "cache_write", "reasoning", "output"):
             if not _finite_number(last_call.get(key)):
                 return False
+    context_max = data.get("context_max")
+    if context_max is not None and not (type(context_max) is int and context_max > 0):
+        return False
     # Generation stamp: always written, so it must be PRESENT as a
     # non-negative int — null, absence, bools and numeric strings are all
     # shapes this writer never produces.
@@ -437,7 +439,7 @@ def on_post_api(**event: Any) -> None:
     fields = _pick(
         event,
         "usage", "api_duration", "started_at", "ended_at",
-        "first_chunk_at", "model", "provider", "response_model",
+        "first_chunk_at", "model", "provider", "response_model", "context_length",
     )
     agg = _mutate_live(event.get("session_id", ""), lambda item: item.on_api_success(**fields))
     # One write per completed call — the natural granularity, bounded by
@@ -674,6 +676,20 @@ def _resolve_readonly(key: str) -> Optional[SessionAggregate]:
                 return existing
             _aggregates[key] = restored
             return restored
+
+
+def persisted_snapshot(session_id: str) -> Optional[dict[str, Any]]:
+    """Read the current profile's archive without caching a second copy.
+
+    Atomic replacement lets a separate HTTP process see each completed write
+    without publishing a stale session into its own registry.
+    """
+    with _write_lock_for(session_id):
+        with _lock:
+            if session_id in _retired:
+                return None
+        agg = _load_persisted(session_id, strict=True)
+    return _with_threshold(agg.snapshot(), cfg=None) if agg is not None else None
 
 
 def snapshot_for(session_id: str) -> Optional[dict[str, Any]]:

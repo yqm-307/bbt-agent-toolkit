@@ -1,7 +1,7 @@
 """Token HUD — backend routes, mounted at /api/plugins/token-hud/.
 
-Live numbers arrive over the event bridge; these routes cover first paint
-and the explicit reset control.
+The HUD loads the saved snapshot for its focused session. Events only tell
+the UI when it can refresh sooner than the polling fallback.
 """
 
 from __future__ import annotations
@@ -32,9 +32,13 @@ def _runtime():
 
 
 @router.get("/snapshot")
-def snapshot(session_id: str = Query("", description="Session to read; empty = most recently active")) -> Dict[str, Any]:
+def snapshot(session_id: str = Query(..., min_length=1, description="Stored session ID")) -> Dict[str, Any]:
     rt = _runtime()
-    return {"ok": True, "snapshot": rt.focused_snapshot(session_id), "status": rt.status()}
+    try:
+        saved = rt.persisted_snapshot(session_id)
+    except (OSError, ValueError, RecursionError) as exc:
+        raise HTTPException(status_code=503, detail="Token HUD archive unavailable") from exc
+    return {"ok": True, "snapshot": saved, "status": rt.status()}
 
 
 @router.post("/reset")
