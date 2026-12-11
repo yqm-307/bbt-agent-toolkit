@@ -2,8 +2,7 @@
 
 Backend half. Observes public observer hooks only: read-only, fail-open, and
 never stores prompts, responses or tool payloads — counters, timings and token
-counts only. Design adapted from hermes-perf-hud (MIT, g3org3yo), extended
-with per-call TPS/TTFT history for the sparkline.
+counts only. Design adapted from hermes-perf-hud (MIT, g3org3yo).
 """
 
 from __future__ import annotations

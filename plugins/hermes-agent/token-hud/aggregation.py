@@ -104,10 +104,9 @@ class SessionAggregate:
         self.provider = ""
         self.first_at: Optional[float] = None
         self.last_at: Optional[float] = None
-        # Composition of the most recent completed call — the current context
-        # window occupancy: cache_read is the reused prefix, input the fresh
-        # prompt, output what the model appended on top.
+        # Last completed call's usage buckets, not the live context window.
         self.last_call: Optional[dict[str, Any]] = None
+        self.context_max: Optional[int] = None
 
     # ---------------------------------------------------------------- events
 
@@ -130,6 +129,7 @@ class SessionAggregate:
         model: str = "",
         provider: str = "",
         response_model: str = "",
+        context_length: Optional[int] = None,
     ) -> None:
         usage = usage if isinstance(usage, dict) else {}
         duration = max(0.0, _num(api_duration))
@@ -165,14 +165,16 @@ class SessionAggregate:
 
         # Hermes CanonicalUsage: input_tokens is the FRESH (uncached) prompt —
         # cache_read/cache_write are disjoint slices of the same prompt. The
-        # context the model saw this call is input+cache_read+cache_write+output.
-        self.last_call = {
-            "input": in_tokens,
-            "cache_read": cr_tokens,
-            "cache_write": cw_tokens,
-            "reasoning": rsn_tokens,
-            "output": out_tokens,
-        }
+        # sum of those slices plus output is the call's total consumption.
+        if usage:
+            self.last_call = {
+                "input": in_tokens,
+                "cache_read": cr_tokens,
+                "cache_write": cw_tokens,
+                "reasoning": rsn_tokens,
+                "output": out_tokens,
+            }
+            self.context_max = context_length if type(context_length) is int and context_length > 0 else None
 
         ttft = None
         ttft_s = 0.0
@@ -249,6 +251,7 @@ class SessionAggregate:
             "ttft_ms": list(self.ttft_ms),
             "calls": list(self._calls),
             "last_call": self.last_call,
+            "context_max": self.context_max,
             "first_at": self.first_at,
             "last_at": self.last_at,
         }
@@ -295,6 +298,7 @@ class SessionAggregate:
             agg.last_call = clean_call or None
         else:
             agg.last_call = None
+        agg.context_max = data.get("context_max")  # optional in earlier v1 archives
         agg.first_at = data.get("first_at") if isinstance(data.get("first_at"), (int, float)) else None
         agg.last_at = data.get("last_at") if isinstance(data.get("last_at"), (int, float)) else None
         # Direct assignment, never through _int's float detour: beyond 2**53
@@ -350,6 +354,7 @@ class SessionAggregate:
             "ttft_ms": _round(_percentile(self.ttft_ms, 0.5), 0),
             "ttft_samples": len(self.ttft_ms),
             "last_call": self.last_call,
+            "context_max": self.context_max,
             "calls": list(self._calls),
             "duration_ms": _round(duration_ms, 0),
             "last_at": self.last_at,
