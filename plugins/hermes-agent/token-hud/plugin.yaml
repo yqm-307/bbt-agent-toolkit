@@ -1,0 +1,26 @@
+name: token-hud
+version: 0.1.0
+manifest_version: 1
+kind: standalone
+description: >-
+  Live performance HUD in the composer bar: a ring whose fill and color show
+  the session cache hit rate (green >= 50%, yellow below) plus a TPS readout,
+  with a hover panel covering total tokens, input/output/cache totals, TTFT,
+  per-call TPS sparkline and a merged context-window bar (composition of the
+  latest call, free window blank, dashed compression-threshold marker).
+  Observes public hooks only — no core changes, never stores prompts,
+  responses or tool payloads. Backend aggregation adapted from hermes-perf-hud
+  (MIT, g3org3yo); see LICENSE-perf-hud for the borrowed parts.
+requires_hermes: ">=0.22.5"
+tags: [telemetry, performance, tps, ttft, tokens, desktop, hooks]
+provides_tools: []
+provides_middleware: []
+provides_hooks:
+  - pre_api_request
+  - post_api_request
+  - api_request_error
+  - post_llm_call
+  - on_session_start
+  - on_session_end
+  - on_session_finalize
+  - on_session_delete

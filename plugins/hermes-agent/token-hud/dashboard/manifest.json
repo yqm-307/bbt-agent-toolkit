@@ -1,0 +1,8 @@
+{
+  "name": "token-hud",
+  "label": "Token HUD",
+  "description": "Live TPS, TTFT, cache hit rate and token breakdown in the composer bar — ring + TPS readout with a hover panel.",
+  "icon": "Activity",
+  "version": "0.1.0",
+  "api": "plugin_api.py"
+}
