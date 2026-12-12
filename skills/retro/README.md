@@ -30,7 +30,7 @@
    - 公开仓库中的原子技能**保持干净原名，不加 `private-` 前缀，不硬编码特定宿主的隐藏 frontmatter**，以免破坏跨技能引用与可迁移性。
    - 使用者在本机接入宿主时，如希望在日常菜单或常驻索引中只看到 `mwc-retro-mode`、把底层原子技能默认藏起，按宿主能力在本地适配层处理：
      - 支持手动触发限制的宿主（如 Cursor、Claude Code、Codex）：在本地投影或适配配置中限制原子技能的自动调用；
-     - 全量平铺扫描目录的宿主：仅将 `mwc-retro-mode` 暴露至自动发现扫描目录，原子技能放在 `../<name>/SKILL.md` 可达的非自动扫描路径或由本地投影层按需加私有前缀。
+     - 全量平铺扫描目录的宿主：仅将 `mwc-retro-mode` 软链至自动发现扫描目录（使实路径的同级兄弟目录 `../<name>/SKILL.md` 留在非自动扫描路径内，前提是宿主按实路径定位技能目录），或在支持前缀隐藏/忽略的宿主中由本地投影层加私有前缀。
 5. **新增或迁入子能力检查清单**：
    - 确认 `name` 与目录同名、全仓唯一、`description` 以 `Use when ` 开头；
    - 同步更新 `mwc-retro-mode/SKILL.md` 路由表与 `related_skills`、本 `README.md`、根 `README.md` 及对应 `tests/scenarios.md`；
@@ -39,4 +39,4 @@
 ## 迁址与来源说明
 
 - **本机软链同步提示**：`mwc-bad-case`、`mwc-reflect`、`mwc-correct` 已从 `skills/mwc/` 迁至 `skills/retro/`，技能名与脚本接口不变；若本机宿主存在直接指向旧物理路径 `skills/mwc/mwc-{bad-case,reflect,correct}` 的软链，请在同步本仓后更新指向新路径。
-- **上游参考**：`mwc-retro-mode` 的「聚合入口 + `playbooks/` + 同级兄弟技能按相对路径加载」架构参考自 `cursor/plugins/pstack`（MIT License, Copyright (c) 2026 Lauren Tan）的 `poteto-mode`；`playbooks/env-retro.md` 的 6 维编码环境摩擦力体检与实现/审查角色分流视角参考自 `mattpocock/skills`（MIT License）的 `skills/engineering/retro/SKILL.md`，均已做宿主无关化与中文工程语境本地适配。
+- **上游参考**：`mwc-retro-mode` 的「聚合入口 + `playbooks/` + 同级兄弟技能按相对路径加载」架构参考自 `cursor/plugins/pstack`（MIT License, Copyright (c) 2026 Lauren Tan）的 `poteto-mode`；`playbooks/env-retro.md` 的 6 维编码环境摩擦力体检与实现/审查角色分流视角改编自 `mattpocock/skills`（MIT License, Copyright (c) 2026 Matt Pocock）的 `skills/engineering/retro/SKILL.md`，均已做宿主无关化与中文工程语境本地适配。

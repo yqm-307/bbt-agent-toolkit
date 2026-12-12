@@ -37,7 +37,7 @@ related_skills: [mwc-bad-case, mwc-reflect, mwc-correct, mwc-prompt-clean]
 当用户仅说「复盘一下」「总结一下这次」或同时触发多个方向而未明说目的时，**停下来问一次，不要硬猜或一口气执行所有子流程**：
 
 1. 快速瞄一眼当前会话属于哪种现场（例如：偏编码/排障、曾被多次纠偏、还是跑出一条清晰经验）。
-2. 给出最贴合的 2–3 个具体选项（每项一句话说明做什么、是否改文件），请用户回复选择后再加载对应目标执行。
+2. 给出最贴合的 2–3 个具体选项（每项一句话说明做什么、是否改文件或写台账），请用户回复选择后再加载对应目标执行。
 
 ## 共用纪律与边界
 
@@ -49,3 +49,4 @@ related_skills: [mwc-bad-case, mwc-reflect, mwc-correct, mwc-prompt-clean]
 
 - 适用宿主：支持读取同级相对路径或按名调用伴生 skill 的 agent 宿主；纯提示词入口，不依赖特定宿主的隐藏字段或脚本（SQLite 存储仅在路由到 `mwc-bad-case` 时由其自带脚本承担）。
 - 域内维护与宿主侧隐藏约定见同域说明文档；聚焦判定场景见 [tests/scenarios.md](tests/scenarios.md)。未在真实多宿主长会话中实测跨工具轨迹自动诊断效果。
+- 来源与许可：聚合入口与 `playbooks/` 分层架构参考自 `cursor/plugins/pstack`（MIT License, Copyright (c) 2026 Lauren Tan）的 `poteto-mode`；`playbooks/env-retro.md` 的 6 维环境诊断与实现/审查角色分流改编自 `mattpocock/skills`（MIT License, Copyright (c) 2026 Matt Pocock）的 `skills/engineering/retro/SKILL.md`，均已做宿主无关化与中文工程语境本地适配。
