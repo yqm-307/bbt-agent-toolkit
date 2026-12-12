@@ -1,7 +1,7 @@
 ---
 name: mwc-recall
 description: "Use when 换了新会话或隔了几天，需要跨多个会话和共享记录（git、PR、issue）重建某项工作的上下文。只问当前会话的进展用 mwc-what-happened。触发词：recall、恢复上下文、前几次会话在做什么、进度恢复。"
-related_skills: [mwc-what-happened]
+related_skills: [mwc-what-happened, mwc-handoff]
 ---
 
 # mwc-recall — 上下文恢复
