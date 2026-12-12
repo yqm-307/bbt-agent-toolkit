@@ -1,0 +1,36 @@
+# 无项目配置时的现代 C++17 静态检查候选预设，采用前先在样本改动上核对信噪比。
+# 最低工具版本：clang-tidy 14+（cppcoreguidelines-virtual-class-destructor 需 LLVM 14+）。
+# 配置自检：clang-tidy --config-file=standards/cpp/clang-tidy.yaml --verify-config
+# 目标仓已有 .clang-tidy 时以仓库为准；本文件不自动覆盖仓规，也不作为现有仓库的默认门禁。
+# 仅收录低误报、高收益的正确性、所有权与现代 C++ 惯用法检查；不纳入易争议的风格/命名类检查。
+Checks: >
+  -*,
+  bugprone-dangling-handle,
+  bugprone-infinite-loop,
+  bugprone-parent-virtual-call,
+  bugprone-swapped-arguments,
+  bugprone-unused-return-value,
+  bugprone-use-after-move,
+  bugprone-virtual-near-miss,
+  cppcoreguidelines-no-malloc,
+  cppcoreguidelines-slicing,
+  cppcoreguidelines-virtual-class-destructor,
+  misc-unused-using-decls,
+  modernize-deprecated-headers,
+  modernize-make-shared,
+  modernize-make-unique,
+  modernize-pass-by-value,
+  modernize-redundant-void-arg,
+  modernize-use-emplace,
+  modernize-use-nullptr,
+  modernize-use-override,
+  performance-for-range-copy,
+  performance-move-const-arg,
+  performance-unnecessary-copy-initialization,
+  performance-unnecessary-value-param
+
+WarningsAsErrors: ''
+FormatStyle: none
+CheckOptions:
+  - key: modernize-use-override.AllowOverrideAndFinal
+    value: 'true'

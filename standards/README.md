@@ -20,7 +20,7 @@
 | 表达层次、控制流与行为等价 | [可读性](general/taste/06-readability.md) |
 | 语言无关的正反例 | [伪代码](general/examples.md)，不可直接编译 |
 
-- C++：[写法](cpp/style.md)、[进阶与构建排错](cpp/advanced.md)、[文档注释](cpp/documentation.md)、[格式](cpp/format.md)、[候选配置](cpp/clang-format.yaml)、[可运行对照](cpp/examples/readability-examples.md)。
+- C++：[写法](cpp/style.md)、[进阶与构建排错](cpp/advanced.md)、[文档注释](cpp/documentation.md)、[格式](cpp/format.md)、[格式候选配置](cpp/clang-format.yaml)、[静态检查候选配置](cpp/clang-tidy.yaml)、[可运行对照](cpp/examples/readability-examples.md)。
 - Python：[格式](python/format.md)、[候选配置](python/ruff.toml)。Go：[格式](go/format.md)。
 
 同一规则只在归属页保留完整正文。规范之间用相对链接；外部出处、原文核验和历史运行记录留在归属页，不视为当前实测。
