@@ -24,5 +24,3 @@ related_skills: []
 - 只加深，不扩大范围
 - 重写后的 prompt 要能直接执行
 - 如果原 prompt 已经很锐利，说「已经很清楚了，不需要再锐化」然后停
-
-原型裁决方法改编自 [pstack 的 `sharpen` 技能](https://github.com/backnotprop/pstack/blob/75cd8e69b29b5bc306e1ecc8d735950de5fb8323/skills/sharpen/SKILL.md)，见随附的 [MIT 许可证](LICENSE-pstack)。
