@@ -7,7 +7,7 @@ linked worktree 与主仓共享对象库和分支引用，但各有独立的工�
 - 不切到主仓目录（通常 checkout 着 `main`）为 worktree 里的文件提交——会进错分支。
 - 不嵌套新建 worktree 去提交已有 worktree 的工作。
 - 并行任务各用一个分支；同一分支不能被两个 worktree 同时 checkout。
-- 提交、推送、开 PR、合并分别需要授权；有提交授权不等于可以推送。
+- 分支内 commit、push 与开 PR 按目标仓规则与任务委托执行（作为子代理未获明确委托时不越权推送或开 PR）；绝不直推 `main`、不自行合并 PR、不强制推送。
 
 ## 安全提交流程
 
@@ -22,7 +22,7 @@ git log --oneline --decorate -3    # 新提交在目标分支上
 git status --short --branch        # 工作树干净
 ```
 
-获准推送时显式写分支：`git push -u origin <branch>`。开 PR 后用平台工具回读编号、状态和 head SHA，不采信命令自报。
+推送功能分支时显式写分支：`git push -u origin <branch>`。开 PR 后用平台工具回读编号、状态和 head SHA，不采信命令自报。
 
 ## 整理未提交变更
 
