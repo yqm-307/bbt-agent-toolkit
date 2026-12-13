@@ -31,7 +31,7 @@ bbt-agent-toolkit/
 | `assurance` | `test-case-design`、[`create-verification-skill`](skills/assurance/create-verification-skill/SKILL.md) |
 | `engineering` | `context-prefix-slimming`、`git-worktree-ops` |
 | `knowledge` | `decision-matrix` |
-| `workflow` | `chinese-documentation`、`harness-neutral-agent-prompts`、`pipeline-operations`、`skill-creator`、`swarm-mode` |
+| `workflow` | `chinese-documentation`、`harness-neutral-agent-prompts`、`pipeline`、`skill-creator`、`swarm-mode` |
 | `retro` | [`mwc-retro-mode`](skills/retro/mwc-retro-mode/SKILL.md)、`mwc-bad-case`、`mwc-reflect`、`mwc-correct`（域规范见 [skills/retro/README.md](skills/retro/README.md)） |
 | `mwc` | `mwc-bro`、`mwc-chat-end`、`mwc-commonality`、[`mwc-deslop`](skills/mwc/mwc-deslop/SKILL.md)、[`mwc-explore-plan`](skills/mwc/mwc-explore-plan/SKILL.md)、[`mwc-handoff`](skills/mwc/mwc-handoff/SKILL.md)、`mwc-in-your-own-words`、`mwc-loop-design`、`mwc-paradigm-check`、`mwc-prompt-clean`、`mwc-recall`、`mwc-reframe`、`mwc-sharpen`、[`mwc-simplify`](skills/mwc/mwc-simplify/SKILL.md)、`mwc-skeleton`、`mwc-teach`、`mwc-try-unblock`、`mwc-what-happened`、[`mwc-write-plan`](skills/mwc/mwc-write-plan/SKILL.md) |
 
@@ -48,7 +48,7 @@ bbt-agent-toolkit/
 - `decision-matrix`：`scripts/check_fixtures.py` 未运行。
 - `git-worktree-ops`：无可执行入口；`.gitignore` 尾斜杠与同分支多 worktree 两条行为断言在临时仓中实测，未执行 push 与 `gh pr create`。
 - `mwc-prompt-clean`：用户入口，快速问题按三条标准处理，规则冲突、多文件审计和行为症状进入 `references/deep-audit.md` 深度方法（原 `prompt-denoise`，已并入）。深度模式 `tests/` 离线单元测试 11 项通过（Python 3.14.9、3.11）；`scripts/extract_inventory.py` 在两份真实提示词上实跑（一份 241 句；一份带 `--follow` 共 10 个文件、2162 句，触发清单过大提示）。完整流程在 Hermes 中对一份 241 句的角色提示词实跑一次：三路子代理并行产出 39 条发现，`--verify` 查出 1 条编号错误，合并为 26 处建议；未做改前改后的行为对比。未在 macOS、Windows 或 Python 3.10、3.12、3.13 上实测。
-- [Pipeline](tools/pipeline/README.md)：用 YAML 描述可回环的流程，用脚本推进，运行状态与事件存 SQLite、读时派生；提示词规则准入是其中一条流程，`tools/pipeline/viewer.html` 提供历史查看与只读回放。agent 操作入口见 [pipeline-operations](skills/workflow/pipeline-operations/SKILL.md)。
+- [Pipeline](tools/pipeline/README.md)：用 YAML 描述可回环的流程，用脚本推进，运行状态与事件存 SQLite、读时派生；提示词规则准入是其中一条流程，`tools/pipeline/viewer.html` 提供历史查看与只读回放。agent 操作入口见 [pipeline](skills/workflow/pipeline/SKILL.md)。
 - [Health Scan](tools/health-scan/README.md)：用独立 SQLite 台账核实重复问题和修复回归，按独立事件与规则版本重查旧结论。
 - [Markdown 文档检查](tools/check-docs/README.md) 可独立检查相对链接，项目按需传入文档命名和 README 行数规则。
 - `mwc-chat-end`：`scripts/session_archive.py self-test` 实跑通过（Python 3.14.9）；WebApp 侧 `check` 在真实会话上运行，`hermes sessions archive` 的 `--include-open` 归档在一次性会话上实测并读回，当前会话做过归档→读回→恢复往返；压缩轮换后的回退路径与 WebUI 分支只有自检覆盖，真实 WebUI `check` / `archive` 未运行。

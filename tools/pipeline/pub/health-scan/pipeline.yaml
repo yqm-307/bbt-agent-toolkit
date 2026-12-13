@@ -1,0 +1,57 @@
+version: 1
+id: health-scan
+initial: collect
+max_steps: 11
+steps:
+  collect:
+    instruction: >-
+      按模板 README 核对权限、运行目录及采集范围。只执行一次 collect。
+      sources.session 和 sources.git 必须均为 ok，否则 failed。其余来源异常记为不完整。
+    events: {ready: trace, failed: failed}
+  trace:
+    instruction: 经授权复盘会话时运行 trace；未选择复盘时明确记录 omitted，不扩大采集授权。
+    events: {ready: cluster, omitted: cluster, failed: failed}
+  cluster:
+    instruction: 运行 cluster，记录失败批次，不整批补跑。
+    events: {ready: map, failed: failed}
+  map:
+    instruction: 运行 map，按回执记录失败和跳过数。按模板约定至多重试一次。
+    events: {ready: rank, retry: map-retry, failed: failed}
+  map-retry:
+    instruction: 在原目录补跑 map 一次，记录剩余失败和跳过数，不再重试。
+    events: {ready: rank, failed: failed}
+  rank:
+    instruction: 运行 rank，确认排序产物已生成。
+    events: {ready: verify, failed: failed}
+  verify:
+    instruction: 运行 verify，检查核实结果与状态文件。按模板约定至多重试一次。
+    events: {ready: sample, retry: verify-retry, failed: failed}
+  verify-retry:
+    instruction: 在原目录补跑 verify 一次，复核产物和台账状态，不再重试。
+    events: {ready: sample, failed: failed}
+  sample:
+    instruction: 运行 sample --n 3，记录实际抽查数与疑点，不改判，不将原文写入证据。
+    events: {ready: render, failed: failed}
+  render:
+    instruction: 运行 render，按模板说明整理 artifacts/report.md。核对历史回执，记录完整性和异常。
+    events: {ready: delivery, failed: failed}
+  delivery:
+    instruction: >-
+      仅保存本地时不投递，完整选 local，不完整选 partial 并注明未投递。要求投递时先核实授权和既有回执，按模板运行 deliver。
+      仅全部完成且确认投递选 sent；报告不完整但确认送达选 partial；明确拒绝选 rejected；结果未知则阻塞核实，勿重发。
+    events: {local: local-only, sent: delivered, partial: incomplete, rejected: delivery-failed}
+  local-only:
+    final: true
+    instruction: 报告完整，按要求仅保存本地，未投递。
+  delivered:
+    final: true
+    instruction: 报告完整，已确认投递。
+  incomplete:
+    final: true
+    instruction: 报告不完整，按证据单独说明是否投递。
+  delivery-failed:
+    final: true
+    instruction: 投递未成功，保留报告并说明完整性及安全的失败摘要。
+  failed:
+    final: true
+    instruction: 停止巡检，指出失败阶段和缺失证据；不将未核实项计为零。
