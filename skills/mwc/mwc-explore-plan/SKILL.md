@@ -1,7 +1,7 @@
 ---
 name: mwc-explore-plan
 description: "Use when 带着模糊想法、复杂问题或待选方案，想和 agent 一起深入探索、查证现状、画图理清结构并对齐需求，直到足够清晰再决定是否落成 Plan。探索期间只思考不写代码。触发词：explore、探索需求、一起想想、梳理想法、mwc-explore-plan。"
-related_skills: [mwc-write-plan, mwc-in-your-own-words, mwc-reframe, mwc-sharpen, mwc-commonality, mwc-skeleton]
+related_skills: [mwc-write-plan, mwc-handoff, mwc-in-your-own-words, mwc-reframe, mwc-sharpen, mwc-commonality, mwc-skeleton]
 ---
 
 # mwc-explore-plan — 需求探索
