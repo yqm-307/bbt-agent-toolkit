@@ -49,4 +49,3 @@ related_skills: [mwc-bad-case, mwc-reflect, mwc-correct, mwc-prompt-clean]
 
 - 适用宿主：支持读取同级相对路径或按名调用伴生 skill 的 agent 宿主；纯提示词入口，不依赖特定宿主的隐藏字段或脚本（SQLite 存储仅在路由到 `mwc-bad-case` 时由其自带脚本承担）。
 - 域内维护与宿主侧隐藏约定见同域说明文档；聚焦判定场景见 [tests/scenarios.md](tests/scenarios.md)。未在真实多宿主长会话中实测跨工具轨迹自动诊断效果。
-- 来源与参考：聚合入口与 `playbooks/` 分层架构参考自 `cursor/plugins/pstack`（MIT License, Copyright (c) 2026 Lauren Tan）的 `poteto-mode`；`playbooks/env-retro.md` 的 6 维环境诊断与实现/审查角色分流参考自 `mattpocock/skills`（MIT License, Copyright (c) 2026 Matt Pocock）的 `skills/engineering/retro/SKILL.md`，均结合本仓规范做宿主无关化与中文工程语境设计。

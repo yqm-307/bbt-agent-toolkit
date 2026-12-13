@@ -36,7 +36,6 @@
    - 同步更新 `mwc-retro-mode/SKILL.md` 路由表与 `related_skills`、本 `README.md`、根 `README.md` 及对应 `tests/scenarios.md`；
    - 执行 `python3 tools/prompt-health/prompt_health.py --root . --lint-skills`、`--gate --verbose` 与 `python3 -I tools/check-docs/check_docs.py --root .` 验证零新增告警与断链。
 
-## 迁址与来源说明
+## 迁址说明
 
 - **本机软链同步提示**：`mwc-bad-case`、`mwc-reflect`、`mwc-correct` 已从 `skills/mwc/` 迁至 `skills/retro/`，技能名与脚本接口不变；若本机宿主存在直接指向旧物理路径 `skills/mwc/mwc-{bad-case,reflect,correct}` 的软链，请在同步本仓后更新指向新路径。
-- **上游参考**：`mwc-retro-mode` 的「聚合入口 + `playbooks/` + 同级兄弟技能按相对路径加载」架构参考自 `cursor/plugins/pstack`（MIT License, Copyright (c) 2026 Lauren Tan）的 `poteto-mode`；`playbooks/env-retro.md` 的 6 维编码环境摩擦力体检与实现/审查角色分流视角参考自 `mattpocock/skills`（MIT License, Copyright (c) 2026 Matt Pocock）的 `skills/engineering/retro/SKILL.md`，均结合本仓规范做宿主无关化与中文工程语境设计。
