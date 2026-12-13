@@ -39,6 +39,30 @@
       }
     },
     {
+      "id": "model-astra-6.3",
+      "slot": "model",
+      "prompt": "prompts/model/astra-6.3.md",
+      "inject_into": [
+        "system_prompt",
+        "user_context"
+      ],
+      "when": {
+        "model_regex": "(?:^|/)gpt-6\\.3-astra(?:$|[-/])"
+      }
+    },
+    {
+      "id": "encourage-astra-6.3",
+      "slot": "encourage",
+      "prompt": "prompts/encourage/astra-6.3.md",
+      "inject_into": [
+        "system_prompt",
+        "user_context"
+      ],
+      "when": {
+        "model_regex": "(?:^|/)gpt-6\\.3-astra(?:$|[-/])"
+      }
+    },
+    {
       "id": "encourage-openai",
       "slot": "encourage",
       "prompt": "prompts/encourage/openai.md",
@@ -86,6 +110,19 @@
       }
     },
     {
+      "id": "style-astra-6.3",
+      "slot": "style",
+      "prompt": "prompts/style/astra-6.3.md",
+      "inject_into": [
+        "system_prompt",
+        "user_context"
+      ],
+      "when": {
+        "subagent": false,
+        "model_regex": "(?:^|/)gpt-6\\.3-astra(?:$|[-/])"
+      }
+    },
+    {
       "id": "expression-default",
       "slot": "expression",
       "prompt": "prompts/expression/default.md",
@@ -93,6 +130,18 @@
         "system_prompt",
         "user_context"
       ]
+    },
+    {
+      "id": "expression-astra-6.3",
+      "slot": "expression",
+      "prompt": "prompts/expression/astra-6.3.md",
+      "inject_into": [
+        "system_prompt",
+        "user_context"
+      ],
+      "when": {
+        "model_regex": "(?:^|/)gpt-6\\.3-astra(?:$|[-/])"
+      }
     },
     {
       "id": "collab-when-default",
@@ -133,6 +182,19 @@
       }
     },
     {
+      "id": "collab-when-astra-6.3",
+      "slot": "collab-when",
+      "prompt": "prompts/collab-when/astra-6.3.md",
+      "inject_into": [
+        "system_prompt",
+        "user_context"
+      ],
+      "when": {
+        "subagent": false,
+        "model_regex": "(?:^|/)gpt-6\\.3-astra(?:$|[-/])"
+      }
+    },
+    {
       "id": "collab-default",
       "slot": "collab",
       "prompt": "prompts/collab/default.md",
@@ -149,6 +211,18 @@
         "system_prompt",
         "user_context"
       ]
+    },
+    {
+      "id": "taste-astra-6.3",
+      "slot": "taste",
+      "prompt": "prompts/taste/astra-6.3.md",
+      "inject_into": [
+        "system_prompt",
+        "user_context"
+      ],
+      "when": {
+        "model_regex": "(?:^|/)gpt-6\\.3-astra(?:$|[-/])"
+      }
     },
     {
       "id": "artifacts-default",
