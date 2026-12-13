@@ -63,4 +63,4 @@ related_skills: [test-case-design, mwc-loop-design]
 - **安全与权限红线**：不未经授权修改目标仓产品业务逻辑；不暗中安装系统依赖或改写全局运行配置；绝不触碰生产或未授权共享实例；不将凭据写入验证手册或证明产物。
 - **范围边界**：本 skill 首版聚焦「创建 + 自证」，不包含周期性维护循环；改动停在工作区或当前分支，不自行 commit、push 或开 PR。
 - **适配与验证**：适用于能读写目标仓并执行本地启动/驱动命令的 agent 宿主，无自有脚本依赖；示范样例见 [references/feature-map-example/README.md](references/feature-map-example/README.md)，聚焦判定场景见 [tests/scenarios.md](tests/scenarios.md)。未在多语言真实目标仓中端到端实测生成与驱动全链路。
-- **来源与许可**：方法与四段式功能地图契约改编自 `cursor/plugins/pstack`（MIT License, Copyright (c) 2026 Lauren Tan）的 `skills/create-verification-skill/`，本地去除 `.cursor/` 目录硬编码、补齐 CLI/后台服务/C++ 库触达面及不改产品代码/不暗装依赖/证据目录分离红线，首版聚焦创建与自证。
+- **来源与参考**：方法与四段式功能地图契约参考自 `cursor/plugins/pstack`（MIT License, Copyright (c) 2026 Lauren Tan）的 `skills/create-verification-skill/`，结合本仓规范去除 `.cursor/` 目录依赖、补齐 CLI/后台服务/C++ 库触达面及不改产品代码/不暗装依赖/证据目录分离红线，首版聚焦创建与自证。

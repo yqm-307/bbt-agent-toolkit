@@ -46,4 +46,4 @@ related_skills: [mwc-explore-plan, mwc-write-plan, mwc-recall, mwc-what-happened
 
 - 适用宿主：任意支持读取当前对话并输出 Markdown 的 agent 宿主；落文件或外部载体仅在用户显式要求且宿主具备对应能力时启用，无脚本或第三方依赖。
 - 聚焦判定场景见 [tests/scenarios.md](tests/scenarios.md)。未在多宿主真实长会话压缩恢复与跨模型交接场景中实测。
-- 来源与许可：方法改编自 `mattpocock/skills`（MIT License, Copyright (c) 2026 Matt Pocock）的 `skills/productivity/handoff/SKILL.md`，本地做宿主无关化改造并调整为默认对话内只读输出、显式指定载体再落地、补充事实/假设分离与授权边界。
+- 来源与参考：方法参考自 `mattpocock/skills`（MIT License, Copyright (c) 2026 Matt Pocock）的 `skills/productivity/handoff/SKILL.md`，结合本仓规范做宿主无关设计与本地化实现（默认对话内只读输出、显式指定载体再落地、补充事实/假设分离与授权边界）。
