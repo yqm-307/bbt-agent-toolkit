@@ -20,7 +20,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 TOOL = HERE.parent / "scripts" / "git_closeout.py"
-GIT_ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+GIT_ENV = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+           "GIT_ALLOW_PROTOCOL": "file", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
 
 
@@ -66,8 +68,8 @@ class CloseoutCase(unittest.TestCase):
         return subprocess.run([sys.executable, str(TOOL), *args], cwd=cwd or self.wt, env=self.env,
                               capture_output=True, text=True)
 
-    def ship(self, *extra):
-        return self.cli("ship", "--no-ci-grace", "0", "--interval", "0", *extra)
+    def ship(self, *extra, cwd=None):
+        return self.cli("ship", "--no-ci-grace", "0", "--interval", "0", *extra, cwd=cwd)
 
     def remote_ref(self, branch):
         out = git(self.main, "ls-remote", "origin", f"refs/heads/{branch}")
@@ -103,6 +105,32 @@ class CloseoutCase(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(json.loads(proc.stdout)["ci"], "none")
         self.assertEqual(self.remote_ref("main"), self.head)
+
+    def test_ship_from_primary_task_checkout_restores_main_and_deletes_task_branch(self):
+        git(self.main, "worktree", "remove", str(self.wt))
+        git(self.main, "switch", "-q", "feat/x")
+        proc = self.ship(cwd=self.main)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)["merge_commit"], self.head)
+        self.assertEqual(self.remote_ref("main"), self.head)
+        self.assertEqual(git(self.main, "branch", "--show-current"), "main", proc.stdout)
+        self.assertEqual(git(self.main, "rev-parse", "HEAD"), self.head)
+        self.assertEqual(git(self.main, "status", "--porcelain"), "")
+        self.assertFalse(self.branch_exists("feat/x"))
+        self.assertIsNone(self.remote_ref("feat/x"))
+
+    def test_ship_updates_main_ref_without_switching_unrelated_primary_checkout(self):
+        git(self.main, "switch", "-qc", "feat/unrelated")
+        primary_head = git(self.main, "rev-parse", "HEAD")
+        self.assertNotEqual(primary_head, self.head)
+        proc = self.ship()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.remote_ref("main"), self.head)
+        self.assertEqual(git(self.main, "rev-parse", "main"), self.head)
+        self.assertEqual(git(self.main, "branch", "--show-current"), "feat/unrelated")
+        self.assertEqual(git(self.main, "rev-parse", "HEAD"), primary_head)
+        self.assertFalse((self.main / "b.txt").exists(), "不得把 main 的内容写进无关工作区")
+        self.assertIs(json.loads(proc.stdout).get("workspace_current"), False, proc.stdout)
 
     def test_ci_failure_stops_before_merge(self):
         self.gh_state(checks="fail")
@@ -378,8 +406,7 @@ class CloseoutCase(unittest.TestCase):
         """A4b：远端 HEAD 改指 trunk、本地 origin/HEAD 仍指 main → 在 trunk 上 ship 退出码 2，不推送。"""
         git(self.main, "push", "-q", "origin", "main:refs/heads/trunk")
         trunk_sha = self.remote_ref("trunk")
-        subprocess.run(["git", "--git-dir", str(self.remote), "symbolic-ref", "HEAD",
-                        "refs/heads/trunk"], check=True, capture_output=True)
+        git(self.tmp, "--git-dir", str(self.remote), "symbolic-ref", "HEAD", "refs/heads/trunk")
         wt_trunk = self.tmp / "wt-trunk"
         git(self.main, "worktree", "add", "-q", "-b", "trunk", str(wt_trunk), "origin/main")
         (wt_trunk / "t.txt").write_text("t\n")  # 本地 trunk 领先远端：ship 若误走流程会推进远端 trunk
@@ -400,6 +427,284 @@ class CloseoutCase(unittest.TestCase):
 
     def clean(self, *extra, cwd=None):
         return self.cli("clean", "--json", *extra, str(self.main), cwd=cwd or self.tmp)
+
+    def add_merged_submodule(self):
+        """给 feat/x 加入有独立 .git/ 和本地裸 origin 的普通子仓，再合入远端 main。"""
+        remote = self.tmp / "dep.git"
+        seed = self.tmp / "dep-seed"
+        git(self.tmp, "init", "-q", "--bare", "-b", "main", str(remote))
+        git(self.tmp, "clone", "-q", str(remote), str(seed))
+        (seed / "dep.txt").write_text("dependency\n")
+        (seed / ".gitignore").write_text("ignored.txt\n")
+        git(seed, "add", "dep.txt", ".gitignore")
+        git(seed, "commit", "-qm", "init dependency")
+        git(seed, "push", "-q", "origin", "main")
+        sub = self.wt / "dep"
+        git(self.wt, "clone", "-q", str(remote), str(sub))
+        git(self.wt, "submodule", "add", "-q", str(remote), "dep")
+        git(self.wt, "commit", "-qm", "add dependency submodule")
+        self.head = git(self.wt, "rev-parse", "HEAD")
+        self.merge_feat_to_remote_main()
+        self.assertTrue((sub / ".git").is_dir())
+        self.assertEqual(git(sub, "rev-parse", "HEAD"), git(seed, "rev-parse", "origin/main"))
+        self.assertEqual(git(sub, "status", "--porcelain", "--ignored"), "")
+        return remote
+
+    def test_clean_without_submodule_opt_in_reports_held(self):
+        self.add_merged_submodule()
+        for args in ((), ("--apply",)):
+            with self.subTest(args=args):
+                proc = self.clean(*args)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                rep = json.loads(proc.stdout)[0]
+                self.assertTrue((self.wt / "dep" / "dep.txt").is_file())
+                self.assertTrue(self.branch_exists("feat/x"))
+                self.assertEqual(self.remote_ref("feat/x"), self.head)
+                self.assertTrue(any(str(self.wt) in h for h in rep["held"]), rep)
+                self.assertEqual(rep["actions"], [])
+
+    def test_clean_opt_in_removes_safe_submodule_without_changing_primary_config(self):
+        remote = self.add_merged_submodule()
+        git(self.main, "merge", "-q", "--ff-only", "origin/main")
+        git(self.main, "submodule", "update", "-q", "--init", "--", "dep")
+        before = git(self.main, "config", "--list", "--local").splitlines()
+        self.assertEqual(git(self.main, "config", "--local", "--get", "submodule.dep.url"), str(remote))
+        primary_submodule = git(self.main, "submodule", "status", "--", "dep")
+
+        proc = self.clean("--allow-submodules", "--apply")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rep = json.loads(proc.stdout)[0]
+        self.assertTrue(any(str(self.wt) in a and "已删除 worktree" in a for a in rep["actions"]), rep)
+        self.assertFalse(self.wt.exists())
+        self.assertNotIn(f"worktree {self.wt}", git(self.main, "worktree", "list", "--porcelain"))
+        self.assertFalse(self.branch_exists("feat/x"))
+        self.assertIsNone(self.remote_ref("feat/x"))
+        self.assertEqual(git(self.main, "config", "--list", "--local").splitlines(),
+                         [line for line in before if not line.startswith("branch.feat/x.")])
+        self.assertEqual(git(self.main, "submodule", "status", "--", "dep"), primary_submodule)
+        self.assertEqual((self.main / "dep" / "dep.txt").read_text(), "dependency\n")
+
+    def test_clean_opt_in_previews_and_removes_submodule_gitfile_layout(self):
+        remote = self.add_merged_submodule()
+        git(self.main, "merge", "-q", "--ff-only", "origin/main")
+        git(self.main, "submodule", "update", "-q", "--init", "--", "dep")
+        git(self.wt, "submodule", "absorbgitdirs", "--", "dep")
+        self.assertTrue((self.wt / "dep" / ".git").is_file())
+        linked_meta = Path(git(self.wt, "rev-parse", "--absolute-git-dir"))
+        child_meta = Path(git(self.wt / "dep", "rev-parse", "--absolute-git-dir"))
+        self.assertEqual(child_meta, linked_meta / "modules" / "dep")
+        before = git(self.main, "config", "--list", "--local").splitlines()
+        self.assertEqual(git(self.main, "config", "--local", "--get", "submodule.dep.url"), str(remote))
+        primary_status = git(self.main, "submodule", "status", "--", "dep")
+
+        preview = self.clean("--allow-submodules")
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        rep = json.loads(preview.stdout)[0]
+        self.assertFalse(rep["apply"])
+        self.assertTrue(any(f"将删除 worktree {self.wt}" in a for a in rep["actions"]), rep)
+        self.assertFalse(any(str(self.wt) in h for h in rep["held"]), rep)
+        self.assertTrue((self.wt / "dep" / "dep.txt").is_file())
+        self.assertTrue(self.branch_exists("feat/x"))
+        self.assertEqual(self.remote_ref("feat/x"), self.head)
+        self.assertEqual(git(self.main, "config", "--list", "--local").splitlines(), before)
+
+        proc = self.clean("--allow-submodules", "--apply")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rep = json.loads(proc.stdout)[0]
+        self.assertTrue(any(f"已删除 worktree {self.wt}" in a for a in rep["actions"]), rep)
+        self.assertFalse(self.wt.exists())
+        self.assertFalse(child_meta.exists())
+        self.assertNotIn(f"worktree {self.wt}", git(self.main, "worktree", "list", "--porcelain"))
+        self.assertFalse(self.branch_exists("feat/x"))
+        self.assertIsNone(self.remote_ref("feat/x"))
+        self.assertEqual(git(self.main, "config", "--list", "--local").splitlines(),
+                         [line for line in before if not line.startswith("branch.feat/x.")])
+        self.assertEqual(git(self.main, "submodule", "status", "--", "dep"), primary_status)
+        self.assertEqual((self.main / "dep" / "dep.txt").read_text(), "dependency\n")
+
+    def test_clean_opt_in_holds_unsafe_submodules_and_continues_mixed_batch(self):
+        remote = self.add_merged_submodule()
+        protected = {}
+        for reason in ("dirty", "untracked", "ignored", "unpushed", "occupied", "locked"):
+            branch, wt = f"feat/{reason}", self.tmp / f"00-{reason}"
+            git(self.main, "worktree", "add", "-q", "-b", branch, str(wt), self.head)
+            git(wt, "clone", "-q", str(remote), "dep")
+            git(self.main, "push", "-q", "origin", branch)
+            protected[reason] = wt
+
+        markers = [(protected["dirty"] / "dep" / "dep.txt", "modified\n"),
+                   (protected["untracked"] / "dep" / "untracked.txt", "untracked\n"),
+                   (protected["ignored"] / "dep" / "ignored.txt", "ignored\n")]
+        for path, content in markers:
+            path.write_text(content)
+        self.assertIn("!! ignored.txt", git(protected["ignored"] / "dep", "status", "--porcelain", "--ignored"))
+
+        unpublished = protected["unpushed"] / "dep"
+        git(unpublished, "switch", "-qc", "local-only")
+        (unpublished / "dep.txt").write_text("not pushed\n")
+        git(unpublished, "commit", "-qam", "child-only work")
+        local_head = git(unpublished, "rev-parse", "HEAD")
+        git(unpublished, "switch", "-q", "main")  # 父仓和子仓的当前检出都干净，只有子仓旁支持有独有提交。
+        self.assertEqual(git(protected["unpushed"], "status", "--porcelain", "--ignore-submodules=none"), "")
+        self.assertEqual(git(unpublished, "rev-list", "local-only", "--not", "--remotes"), local_head)
+
+        holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                                  cwd=protected["occupied"] / "dep")
+        self.addCleanup(lambda: (holder.kill(), holder.wait()))
+        git(self.main, "worktree", "lock", "--reason", "fixture lock", str(protected["locked"]))
+
+        proc = self.clean("--allow-submodules", "--apply")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rep = json.loads(proc.stdout)[0]
+        self.assertFalse(self.wt.exists(), "混批中安全的 worktree 仍应删除")
+        self.assertFalse(self.branch_exists("feat/x"))
+        self.assertIsNone(self.remote_ref("feat/x"))
+        for reason, wt in protected.items():
+            with self.subTest(reason=reason):
+                branch = f"feat/{reason}"
+                self.assertTrue(any(str(wt) in h for h in rep["held"]), rep)
+                self.assertEqual(git(wt, "rev-parse", "HEAD"), self.head)
+                self.assertEqual(git(self.main, "rev-parse", f"refs/heads/{branch}"), self.head)
+                self.assertEqual(self.remote_ref(branch), self.head)
+        for path, content in markers:
+            self.assertEqual(path.read_text(), content)
+        self.assertEqual(git(unpublished, "rev-parse", "local-only"), local_head)
+        self.assertIn("locked fixture lock", git(self.main, "worktree", "list", "--porcelain"))
+
+    def test_clean_does_not_treat_origin_main_tag_as_merge_evidence(self):
+        base = git(self.main, "rev-parse", "refs/remotes/origin/main")
+        self.assertNotEqual(base, self.head)
+        git(self.main, "push", "-q", "origin", "feat/x")
+        git(self.main, "tag", "origin/main", self.head)
+
+        proc = self.clean("--apply", "--no-gh")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rep = json.loads(proc.stdout)[0]
+        self.assertTrue(self.wt.is_dir(), rep)
+        self.assertEqual(git(self.wt, "rev-parse", "HEAD"), self.head)
+        self.assertEqual(git(self.main, "rev-parse", "refs/heads/feat/x"), self.head)
+        self.assertEqual(self.remote_ref("feat/x"), self.head)
+        self.assertEqual(git(self.main, "rev-parse", "refs/heads/main"), base)
+        self.assertTrue(any(str(self.wt) in h and "未合并" in h for h in rep["held"]), rep)
+
+    def test_clean_opt_in_holds_submodule_with_origin_inside_its_git_dir(self):
+        external = self.add_merged_submodule()
+        sub = self.wt / "dep"
+        internal = sub / ".git" / "only-copy.git"
+        git(sub, "init", "-q", "--bare", "-b", "main", str(internal))
+        git(sub, "remote", "set-url", "origin", internal.as_uri())
+        (sub / "dep.txt").write_text("only pushed inside the worktree\n")
+        git(sub, "commit", "-qam", "child work backed up only inside its git dir")
+        child_head = git(sub, "rev-parse", "HEAD")
+        git(sub, "push", "-q", "origin", "main")
+        self.assertEqual(git(sub, "ls-remote", "--heads", "origin", "refs/heads/main"),
+                         f"{child_head}\trefs/heads/main")
+        self.assertNotIn(child_head, git(sub, "ls-remote", "--heads", str(external)))
+        git(self.wt, "add", "dep")
+        git(self.wt, "commit", "-qm", "record new dependency head")
+        self.head = git(self.wt, "rev-parse", "HEAD")
+        self.merge_feat_to_remote_main()
+        self.assertEqual(git(self.wt, "status", "--porcelain", "--ignore-submodules=none"), "")
+        self.assertEqual(git(sub, "status", "--porcelain", "--ignored"), "")
+
+        proc = self.clean("--allow-submodules", "--apply")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rep = json.loads(proc.stdout)[0]
+        self.assertTrue(internal.is_dir(), rep)
+        self.assertEqual(git(sub, "ls-remote", "--heads", "origin", "refs/heads/main"),
+                         f"{child_head}\trefs/heads/main")
+        self.assertEqual(git(self.main, "rev-parse", "refs/heads/feat/x"), self.head)
+        self.assertEqual(self.remote_ref("feat/x"), self.head)
+        self.assertTrue(any(str(self.wt) in h for h in rep["held"]), rep)
+
+    def test_clean_task_reports_remote_only_branch_held_without_deleting_it(self):
+        self.merge_feat_to_remote_main()
+        git(self.main, "worktree", "remove", str(self.wt))
+        git(self.main, "branch", "-D", "feat/x")
+        self.assertFalse(self.branch_exists("feat/x"))
+        self.assertEqual(self.remote_ref("feat/x"), self.head)
+
+        proc = self.clean("--task", "feat/x", "--apply")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rep = json.loads(proc.stdout)[0]
+        self.assertFalse(self.branch_exists("feat/x"))
+        self.assertEqual(self.remote_ref("feat/x"), self.head)
+        notes = [h for h in rep["held"] if "feat/x" in h and "远端" in h]
+        self.assertTrue(notes, rep)
+        self.assertRegex("\n".join(notes), r"不(?:会|予|自动)?删除|未删除|保留")
+
+    def test_clean_task_holds_unmerged_branch_when_fetch_refspec_leaves_stale_main(self):
+        base = self.remote_ref("main")
+        self.assertNotEqual(base, self.head)
+        git(self.main, "push", "-q", "origin", "feat/x")
+        git(self.main, "push", "-q", "origin", "main:refs/heads/other")
+        git(self.main, "config", "--replace-all", "remote.origin.fetch",
+            "+refs/heads/other:refs/remotes/origin/other")
+        git(self.main, "update-ref", "refs/remotes/origin/main", self.head)
+        git(self.main, "fetch", "-q", "--prune", "origin")
+        self.assertEqual(git(self.main, "rev-parse", "refs/remotes/origin/main"), self.head)
+        self.assertEqual(self.remote_ref("main"), base)
+
+        proc = self.clean("--task", "feat/x", "--apply", "--no-gh")
+        self.assertTrue(self.wt.is_dir(), proc.stdout + proc.stderr)
+        self.assertEqual(git(self.wt, "rev-parse", "HEAD"), self.head)
+        self.assertEqual(git(self.main, "rev-parse", "refs/heads/feat/x"), self.head)
+        self.assertEqual(self.remote_ref("feat/x"), self.head)
+        self.assertEqual(git(self.main, "rev-parse", "refs/heads/main"), base)
+        if proc.returncode == 0:
+            rep = json.loads(proc.stdout)[0]
+            self.assertTrue(any(str(self.wt) in h for h in rep["held"]), rep)
+        else:
+            # 拿不到可信的远端基线时，可以明确停下，但不可退回过期引用做清理。
+            self.assertEqual(proc.returncode, 2, proc.stderr)
+            self.assertIn("不依据过期引用清理", proc.stderr)
+
+    def test_clean_opt_in_holds_submodule_when_external_origin_pack_is_inside_worktree(self):
+        remote = self.add_merged_submodule()
+        sub = self.wt / "dep"
+        child_head = git(sub, "rev-parse", "HEAD")
+        git(remote, "gc", "--prune=now")
+        objects = remote / "objects"
+        packs = objects / "pack"
+        inside = sub / ".git" / "origin-packs"
+        self.assertTrue(any(packs.glob("*.pack")), "夹具前提：外部 origin 有打包对象")
+        self.assertFalse((objects / child_head[:2] / child_head[2:]).exists(), "外部 origin 不应有松散提交副本")
+        packs.rename(inside)
+        packs.symlink_to(inside, target_is_directory=True)
+        self.assertEqual(git(remote, "cat-file", "-t", child_head), "commit")
+        self.assertEqual(git(sub, "ls-remote", "--heads", "origin", "refs/heads/main"),
+                         f"{child_head}\trefs/heads/main")
+        self.assertEqual(git(sub, "status", "--porcelain", "--ignored"), "")
+
+        proc = self.clean("--allow-submodules", "--apply")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rep = json.loads(proc.stdout)[0]
+        self.assertTrue(inside.is_dir(), rep)
+        self.assertEqual(packs.resolve(strict=True), inside)
+        self.assertEqual(git(remote, "cat-file", "-t", child_head), "commit")
+        self.assertEqual(git(self.main, "rev-parse", "refs/heads/feat/x"), self.head)
+        self.assertEqual(self.remote_ref("feat/x"), self.head)
+        self.assertTrue(any(str(self.wt) in h for h in rep["held"]), rep)
+
+    def test_clean_task_only_removes_requested_merged_branch_and_worktree(self):
+        self.merge_feat_to_remote_main()
+        side_wt = self.tmp / "wt-side"
+        git(self.main, "worktree", "add", "-q", "-b", "feat/side", str(side_wt), self.head)
+        git(self.main, "branch", "feat/branch-only", self.head)
+        git(self.main, "push", "-q", "origin", "feat/side", "feat/branch-only")
+
+        proc = self.clean("--task", "feat/x", "--apply")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rep = json.loads(proc.stdout)[0]
+        self.assertFalse(self.wt.exists())
+        self.assertFalse(self.branch_exists("feat/x"))
+        self.assertIsNone(self.remote_ref("feat/x"))
+        self.assertEqual(git(side_wt, "branch", "--show-current"), "feat/side")
+        for branch in ("feat/side", "feat/branch-only"):
+            self.assertEqual(git(self.main, "rev-parse", f"refs/heads/{branch}"), self.head)
+            self.assertEqual(self.remote_ref(branch), self.head)
+            self.assertFalse(any(branch in note for note in rep["actions"] + rep["held"]), rep)
+        self.assertFalse(any(str(side_wt) in note for note in rep["actions"] + rep["held"]), rep)
 
     def test_clean_dry_run_lists_but_deletes_nothing(self):
         self.merge_feat_to_remote_main()
