@@ -31,11 +31,14 @@ python3 "$SKILL_DIR/scripts/git_closeout.py" ship [--title T] [--body-file F]   
 ```
 
 - `census`：列出每个 worktree 与本地分支是「进行中 / 已合并可清理 / 无独有提交」，以及基线是否落后、能否快进。squash 合并要靠 `gh` 里指向同一基线的 PR 记录识别：先按本地分支名查，查不到再按 head SHA 在近期已合并 PR（最近 200 条）里兜底匹配，覆盖改名推送（本地 feat/x 推成 bot/x）；`--no-gh` 或 gh 读取失败时会显示为未合并。基线、默认分支与 main/master 不列为可清理。「清理所有 worktree」这类跨仓请求用 `clean --roots <代码根目录>`：默认 dry-run 出清单，授权后 `--apply` 整批执行（授权口径见 clean 条）。
-- `clean`：收尾清理的批量执行入口，agent 一次跑完，不逐条手敲 git、不让用户手动执行。每次现跑 census 分类（含 fetch --prune），只动安全集：干净且已合并（或无独有提交）的 worktree、本地分支与远端分支；基线、main/master 与长期分支永不删除。默认 dry-run 只出「将删除 / 保留」清单，`--apply` 才执行。删除沿用 ship 的保护：worktree remove 不带 --force（有改动或未跟踪文件会拒绝）、本地分支按 OID 条件删（不用 -D）、远端 force-with-lease 且 tip 必须等于盘点时的已合并 head；另按 /proc 查进程占用，cwd 落在 worktree 内的进程使其保留（无 /proc 的平台检查不可用，worktree 保守保留，分支删除不受影响）。清完 prune 失效登记并调 sync 快进基线；基线脏或分叉时只报告。保留集（未合并、脏、占用）只报告不动，交用户决定。输出 JSON 的 actions/held/main 就是交付证据，原样转述。
-- 授权口径：用户一句「收尾清理」「清理 worktree 和分支」就是对整批安全集的授权（含已合并远端分支的删除），agent 直接 `clean --apply` 跑完并汇报结果与保留清单，不逐条再问；用户只想看清单时跑 dry-run。清理对象已由用户点名时不再另问。
-- `ship`：推送 → 开或复用 PR（只复用同仓、指向本基线的 PR）→ 等 CI → 合并（默认 squash，`--match-head-commit` 锁定刚验证的提交）→ 确认合并提交已在 `origin/<基线>` → 快进本地基线 → 清理 worktree、本地与远端分支。清理只删仍停在已合并 head 上的对象：worktree 已切走、分支或远端已推进时保留并说明。工作区不干净、没有新提交、在长期分支上、CI 失败或超时、PR 是草稿、分支保护拦截（`BLOCKED`/`BEHIND`/`DIRTY`）时停下并以退出码 2 说明原因；不强推、不强删、不绕过保护。`--no-merge` 停在合并前，`--keep-worktree` 不清理。
+- 一次需求收尾优先用 `ship`。若 PR 已在别处合入或收尾中断，从**主目录**运行 `clean <repo> --task <本地功能分支> --json`，核对后在授权范围内加 `--apply`，按任务逐仓执行，不扫同仓旁支。`--task` 不清全仓失效登记。已合入、已同步、已回收分别核验；命令退出 0 不代表三者都完成。
+- `clean` 不带 `--task` 是整仓批量清理，默认预览，`--apply` 才快进、清理及 prune。执行重新盘点；远端获取失败时不按旧引用删除。基线、长期分支、锁定或占用、未合并、有改动或忽略文件的工作树保留。本地分支按 OID 条件删，远端按 lease 限制当前 tip。查看 `actions`、`held`、`main` 和 `workspace_current`，有未删除项要说明原因。
+- `ship` 与 `clean --apply` 只快进干净基线，不自动 stash。若主目录检出本次已合并且仍干净的任务分支，`ship`（未指定 `--keep-worktree`）或定向 `clean` 先更新本地基线，再切回基线，确认后回收该任务分支。其他分支不切换。`workspace_current` 只证明主目录在基线、HEAD 与远端跟踪值一致且工作区干净；不代表运行进程已重新加载。开发与生产共用目录时先确认更新授权；不借收尾重启、部署或覆盖本地改动。
+- 子模块按第 4 节；`ship` 回收临时工作树时宜从主目录用 `--repo <任务目录>` 发起，避免会话绑定已删除目录。Linux 用 `/proc` 检查其他进程的工作目录，不覆盖所有打开文件；无 `/proc` 时保留。
+- 授权口径：单个需求的「收尾清理」只针对本任务，已知分支用 `--task`，不能推断为整仓清理。只有明确要求整仓或跨仓批量回收时才用不带 `--task` 的 `clean --apply`。范围不明只预览。远端删除和含子模块的专用移除须在授权范围内；只剩远端分支时定向重跑会报告残留，不凭同名删除。
+- `ship`：推送 → 开或复用 PR（只复用同仓、指向本基线的 PR）→ 等 CI → 合并（默认 squash，`--match-head-commit` 锁定刚验证的提交）→ 确认合并提交已在 `origin/<基线>` → 快进本地基线 → 清理 worktree、本地与远端分支。清理只删仍停在已合并 head 上的对象：worktree 已切走、分支或远端已推进时保留并说明。工作区不干净、没有新提交、在长期分支上、CI 失败或超时、PR 是草稿、分支保护拦截（`BLOCKED`/`BEHIND`/`DIRTY`）时停下并以退出码 2 说明原因；不强推、不绕过保护。`--no-merge` 停在合并前，`--keep-worktree` 不清理。
 - 用户一句「收口」「提 PR，CI 绿了合掉」就是对整条链的授权，不逐步再问；仓库规范写明不自行合并时，用 `--no-merge` 停在合并前再问。基线工作区有别人的未提交改动时只报告、不快进。
-- 例外：基线工作区的未提交改动正是刚合入远端的内容时（如先拆到 worktree 提交并 ship 的本地积压），先证明再快进：`HEAD` 是 `origin/<基线>` 的祖先；`git diff --binary HEAD` 导出的补丁，在用 `git read-tree origin/<基线>` 初始化的临时 `GIT_INDEX_FILE` 上能通过 `git apply --cached --reverse --check`；没有进程占用工作区。三项都成立才 `git stash push` → `git merge --ff-only origin/<基线>` → 成功后 `git stash drop`；任一项不成立仍只报告、不快进。未跟踪文件不在这项检查里，保持原样。
+- 仅显式 `sync` 的例外：基线工作区的未提交改动正是刚合入远端的内容时（如先拆到 worktree 提交并 ship 的本地积压），先证明再快进：`HEAD` 是 `origin/<基线>` 的祖先；`git diff --binary HEAD` 导出的补丁，在用 `git read-tree origin/<基线>` 初始化的临时 `GIT_INDEX_FILE` 上能通过 `git apply --cached --reverse --check`；没有进程占用工作区。三项都成立才 `git stash push` → `git merge --ff-only origin/<基线>` → 成功后 `git stash drop`；任一项不成立仍只报告、不快进。未跟踪文件不在这项检查里，保持原样。
 - `sync`：对应「把 main 更新到最新」。基线工作区干净就快进；有未提交改动时停下并说明，只有改动经覆盖证明正好是刚合入远端的内容（如 ship 拆出去的本地积压）才 stash 快进再 drop——证明用 `git diff --binary HEAD` 在 read-tree origin/<base> 的临时索引上反向 apply。基线有未推送提交、无法快进时都停下（退出码 2）。未跟踪文件不参与覆盖证明，保持原样。同步前先 `census` 盘点：有未提交改动的 other worktree 不在 sync 范围内，只报告。
   竞态上限：证明到 stash push 之间没有占用检查，窗口内若有进程新写入改动，会被 stash 捕获并随 drop 丢失——sync 只在没有活跃任务写基线工作区时使用；窗口本身毫秒级，无法靠检查闭合。
 - 输出 JSON 里的 PR 链接、合并 SHA、CI 结果（`pass`；`none` 表示宽限期内一直没观察到检查，不等于检查通过）就是交付证据，原样转述，不另写「已验证」。
@@ -156,7 +159,7 @@ git ls-files internal/static/dist/        # placeholder 仍被跟踪
 判读规则：
 - **分支有未合并提交或未提交代码**：标为进行中/待收口；报告分支、路径、改动文件和验证状态，勿清理。
 - **仅 `prunable`**：表示 Git 记录的 worktree 路径可能失效，不证明任务完成；先确认目录可达、分支与改动后才提议 `git worktree prune`。
-- **含 submodule 的 worktree**：`git worktree remove` 会报 `working trees containing submodules cannot be moved or removed`（即使工作树干净）。确认无未提交改动后，直接 `rm -rf <worktree目录>` 再在所属仓 `git worktree prune` 清理登记；submodule 内容只是检出，无独有数据。不要绕道 `git submodule deinit` 试图让 remove 放行：实测（git 2.53.0）deinit 后 remove 仍报同样错误，还会清掉共享配置中的 submodule 注册，使主工作树 `git submodule status` 显示 `-`；检出文件与对象库不受影响，在主仓 `git submodule init <path>` 即可恢复注册。
+- **含已检出子模块的工作树**：默认保留。只有用户明确授权本批子模块专用删除，且无其他写入者、需保留的本地配置或其他私有数据时，才给 `clean` 预览、执行或 `ship` 增加 `--allow-submodules`。脚本递归核对标准子仓布局、检出版本、干净状态及 origin 可达的提交，安全检查通过才预先选择一次 `git worktree remove --force`。不支持的布局、无法证明已推送、锁定或占用都保留；检查与删除并非原子操作，无法排除并发写入时不启用。不要在普通移除被拒后升级强删，不用 `deinit`（会清掉共享注册）或手工删目录绕过检查。
 - **主仓未跟踪 build 目录或计划文件**：单独列为残留/待分类，不归因给某个 worktree，也不擅自删除。
 - 若存在与任务名相符的计划文件，读取其目标与 checklist；计划未打勾不是实现状态的唯一证据，必须同代码和测试记录交叉判断。
 

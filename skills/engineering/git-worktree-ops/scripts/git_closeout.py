@@ -18,6 +18,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 SHA_RE = re.compile(r"[0-9a-f]{40}")
 MERGEABLE_STATES = {"CLEAN", "HAS_HOOKS", "UNSTABLE"}
@@ -72,8 +73,15 @@ def list_prs(cwd: Path, branch: str, base: str, state: str, fields: str) -> list
 
 
 def default_base(repo: Path) -> str:
-    ref = git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD", check=False)
-    return ref.split("/", 1)[1] if ref.startswith("origin/") else "main"
+    ref = git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", check=False)
+    return ref.removeprefix("refs/remotes/origin/") if ref.startswith("refs/remotes/origin/") else "main"
+
+
+def fetch_base(repo: Path, base: str) -> str:
+    ref = f"refs/remotes/origin/{base}"
+    git(repo, "check-ref-format", f"refs/heads/{base}")
+    git(repo, "fetch", "-q", "origin", f"refs/heads/{base}:{ref}")
+    return git(repo, "show-ref", "--verify", "--hash", ref)
 
 
 def remote_default(repo: Path) -> str | None:
@@ -110,14 +118,14 @@ def worktrees(repo: Path) -> list[dict]:
 
 
 def dirty_count(path: Path) -> int:
-    return len(git(path, "status", "--porcelain").splitlines())
+    return len(git(path, "status", "--porcelain", "--ignore-submodules=none", "-unormal").splitlines())
 
 
-def merged_into(repo: Path, rev: str, base: str, branch: str | None, use_gh: bool) -> bool:
+def merged_into(repo: Path, rev: str, base: str, branch: str | None, use_gh: bool, tip: str) -> bool:
     """rev 是否已进入基线：祖先关系直接判定；squash 合并只能靠指向同一基线的 PR 记录（需要 gh）。
     先按本地分支名查；查不到再按 head SHA 在近期已合并 PR 里兜底匹配，覆盖改名推送
     （本地 feat/x 推成 bot/x）时按名字永远查不到 PR 的情况。"""
-    if run(["git", "merge-base", "--is-ancestor", rev, f"origin/{base}"], repo, check=False).returncode == 0:
+    if run(["git", "merge-base", "--is-ancestor", rev, tip], repo, check=False).returncode == 0:
         return True
     if not use_gh:
         return False
@@ -171,8 +179,16 @@ def census_repo(repo: Path, fetch: bool, use_gh: bool) -> dict:
         proc = run(["git", "fetch", "--prune", "-q", "origin"], repo, check=False)
         fetch_error = proc.stderr.strip() or "fetch 失败" if proc.returncode else None
     base = default_base(repo)
-    base_ref = f"origin/{base}"
-    has_base = run(["git", "rev-parse", "--verify", "-q", base_ref], repo, check=False).returncode == 0
+    base_ref = f"refs/remotes/origin/{base}"
+    # 普通 fetch 可能受 remote.origin.fetch 限制，不能用其成功证明基线刚刚刷新。
+    tip = git(repo, "show-ref", "--verify", "--hash", base_ref, check=False)
+    if fetch and not fetch_error:
+        try:
+            tip = fetch_base(repo, base)
+        except Stop as exc:
+            fetch_error = str(exc)
+            tip = ""
+    has_base = bool(SHA_RE.fullmatch(tip))
     rows, seen, keep = [], set(), long_lived(repo, base, remote=fetch)
     for i, wt in enumerate(worktrees(repo)):
         branch, path = wt["branch"], wt["path"]
@@ -187,8 +203,8 @@ def census_repo(repo: Path, fetch: bool, use_gh: bool) -> dict:
         if not has_base:
             row["state"] = f"找不到 {base_ref}，无法比较"
         elif branch == base:
-            ahead = int(git(path, "rev-list", "--count", f"{base_ref}..HEAD"))
-            behind = int(git(path, "rev-list", "--count", f"HEAD..{base_ref}"))
+            ahead = int(git(path, "rev-list", "--count", f"{tip}..{row['head']}"))
+            behind = int(git(path, "rev-list", "--count", f"{row['head']}..{tip}"))
             row.update(ahead=ahead, behind=behind)
             if ahead:
                 row["state"] = f"基线有 {ahead} 个未推送提交"
@@ -198,7 +214,7 @@ def census_repo(repo: Path, fetch: bool, use_gh: bool) -> dict:
                 row["state"] = "与远端一致"
         else:
             head = wt.get("HEAD", "")
-            ahead = int(git(path, "rev-list", "--count", f"{base_ref}..HEAD"))
+            ahead = int(git(path, "rev-list", "--count", f"{tip}..{head}"))
             row["ahead"] = ahead
             if row["dirty"]:
                 row["state"] = "有未提交改动，进行中"
@@ -206,7 +222,7 @@ def census_repo(repo: Path, fetch: bool, use_gh: bool) -> dict:
                 row["state"] = f"长期分支，{ahead} 个提交不在 {base_ref}，不清理"
             elif ahead == 0:
                 row["state"] = "没有独有提交且干净，删除不丢内容"
-            elif merged_into(repo, head, base, branch, use_gh):
+            elif merged_into(repo, head, base, branch, use_gh, tip):
                 row["state"] = "已合并且干净，可清理"
             else:
                 row["state"] = f"{ahead} 个提交未合并，进行中"
@@ -214,14 +230,14 @@ def census_repo(repo: Path, fetch: bool, use_gh: bool) -> dict:
             row["state"] += f"；另有 {row['dirty']} 个未提交改动"
         rows.append(row)
     if has_base:
-        for branch in git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads").splitlines():
+        for branch in git(repo, "for-each-ref", "--format=%(refname:strip=2)", "refs/heads").splitlines():
             if branch in seen or branch in keep:
                 continue
-            head = sha_of(repo, branch)
-            merged = merged_into(repo, head, base, branch, use_gh)
+            head = git(repo, "show-ref", "--verify", "--hash", f"refs/heads/{branch}")
+            merged = merged_into(repo, head, base, branch, use_gh, tip)
             rows.append({"kind": "branch", "path": "", "branch": branch, "head": head,
                          "state": "已合并，可删除" if merged else "未合并"})
-    return {"repo": str(repo), "base": base, "fetch_error": fetch_error, "items": rows}
+    return {"repo": str(repo), "base": base, "base_tip": tip, "fetch_error": fetch_error, "items": rows}
 
 
 def print_census(reports: list[dict]) -> None:
@@ -236,13 +252,13 @@ def print_census(reports: list[dict]) -> None:
 
 # ---------- sync ----------
 
-def stash_overlay_proof(main_wt: Path, base: str) -> bool:
+def stash_overlay_proof(main_wt: Path, remote: str) -> bool:
     """基线工作区未提交改动正好等于 origin/<base> 相对 HEAD 的内容时返回真。
 
     两项都成立才允许 stash 快进：HEAD 是 origin/<base> 的祖先；`git diff --binary HEAD`
     导出的补丁能在 read-tree origin/<base> 的临时索引上反向应用。
     """
-    if run(["git", "merge-base", "--is-ancestor", "HEAD", f"origin/{base}"], main_wt,
+    if run(["git", "merge-base", "--is-ancestor", "HEAD", remote], main_wt,
            check=False).returncode:
         return False
     # 补丁不能用 git() 的 strip：末尾换行是补丁语法的一部分
@@ -251,7 +267,7 @@ def stash_overlay_proof(main_wt: Path, base: str) -> bool:
         return False
     with tempfile.TemporaryDirectory() as tmp:
         env = {**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
-        if subprocess.run(["git", "read-tree", f"origin/{base}"], cwd=main_wt, env=env,
+        if subprocess.run(["git", "read-tree", remote], cwd=main_wt, env=env,
                           capture_output=True, text=True).returncode:
             return False
         proc = subprocess.run(["git", "apply", "--cached", "--reverse", "--check"],
@@ -260,38 +276,39 @@ def stash_overlay_proof(main_wt: Path, base: str) -> bool:
 
 
 
-def sync_base(repo: Path, base: str | None) -> dict:
+def sync_base(repo: Path, base: str | None, *, allow_overlay: bool = True, tip: str | None = None) -> dict:
     top = Path(git(repo, "rev-parse", "--show-toplevel"))
     base = base or remote_default(top) or default_base(top)
-    git(top, "fetch", "-q", "origin", base)
-    remote = sha_of(top, f"origin/{base}")
+    remote = tip or fetch_base(top, base)
     holder = next((wt for wt in worktrees(top) if wt["branch"] == base), None)
     result = {"repo": str(top), "base": base, "remote": remote}
     if holder is None:
-        proc = run(["git", "fetch", "-q", "origin", f"{base}:{base}"], top, check=False)
+        proc = run(["git", "fetch", "-q", "--no-tags", ".", f"{remote}:refs/heads/{base}"], top, check=False)
         if proc.returncode:
             raise Stop(f"本地 {base} 未更新：{proc.stderr.strip()}")
         result["action"] = f"本地 {base} 已更新到 {remote[:12]}（无 checkout）"
         return result
     path = holder["path"]
     head = sha_of(path, "HEAD")
-    behind = int(git(path, "rev-list", "--count", f"HEAD..origin/{base}"))
-    ahead = int(git(path, "rev-list", "--count", f"origin/{base}..HEAD"))
+    behind = int(git(path, "rev-list", "--count", f"{head}..{remote}"))
+    ahead = int(git(path, "rev-list", "--count", f"{remote}..{head}"))
     if ahead:
         raise Stop(f"{path} 的 {base} 有 {ahead} 个未推送提交，先处理，不快进")
     if not behind:
         result["action"] = f"{base} 已与远端一致（{head[:12]}）"
         return result
     if not dirty_count(path):
-        proc = run(["git", "merge", "--ff-only", "-q", f"origin/{base}"], path, check=False)
+        proc = run(["git", "merge", "--ff-only", "--no-overwrite-ignore", "-q", remote], path, check=False)
         if proc.returncode:
             raise Stop(f"{base} 无法快进：{proc.stderr.strip()}")
         result["action"] = f"{path} 的 {base} 已快进 {behind} 个提交到 {remote[:12]}"
         return result
-    if not stash_overlay_proof(path, base):
+    if not allow_overlay:
+        raise Stop(f"{path} 有未提交改动，自动收尾不执行 stash；落后 {behind} 个提交")
+    if not stash_overlay_proof(path, remote):
         raise Stop(f"{path} 有未提交改动且不是刚合入远端内容的覆盖，先保全再同步；落后 {behind} 个提交")
     git(path, "stash", "push", "-q", "-m", "git-closeout sync overlay")
-    proc = run(["git", "merge", "--ff-only", "-q", f"origin/{base}"], path, check=False)
+    proc = run(["git", "merge", "--ff-only", "--no-overwrite-ignore", "-q", remote], path, check=False)
     if proc.returncode:
         pop = run(["git", "stash", "pop", "-q"], path, check=False)
         restored = "未提交改动已还原" if pop.returncode == 0 else "改动仍在 stash 中，需手动 stash pop"
@@ -356,19 +373,31 @@ def wait_mergeable(repo: Path, number: int, base: str, head: str, tries: int = 1
     return info
 
 
-def update_base(repo: Path, main_wt: Path, base: str) -> str:
-    git(repo, "fetch", "-q", "origin", base)
-    remote = sha_of(repo, f"origin/{base}")
-    holder = next((wt for wt in worktrees(repo) if wt["branch"] == base), None)
-    if holder is None:
-        proc = run(["git", "fetch", "-q", "origin", f"{base}:{base}"], main_wt, check=False)
-        return f"本地 {base} 已更新到 {remote[:12]}" if proc.returncode == 0 else f"本地 {base} 未更新：{proc.stderr.strip()}"
-    if dirty_count(holder["path"]):
-        return f"{holder['path']} 有未提交改动，未快进 {base}（远端 {remote[:12]}）"
-    proc = run(["git", "merge", "--ff-only", "-q", f"origin/{base}"], holder["path"], check=False)
-    if proc.returncode != 0:
-        return f"{base} 无法快进：{proc.stderr.strip()}"
-    return f"{holder['path']} 的 {base} 已快进到 {remote[:12]}"
+def workspace_current(main_wt: Path, base: str) -> bool:
+    """核对实际使用的主目录，而非只看本地分支引用。"""
+    return (git(main_wt, "branch", "--show-current") == base
+            and sha_of(main_wt, "HEAD") == git(main_wt, "show-ref", "--verify", "--hash", f"refs/remotes/origin/{base}", check=False)
+            and not git(main_wt, "status", "--porcelain", "--ignore-submodules=none", "-uall"))
+
+
+def finish_base(main_wt: Path, base: str, task: str | None, head: str | None, tip: str) -> tuple[str, bool]:
+    if fetch_base(main_wt, base) != tip:
+        raise Stop("基线在盘点后已变化，保留任务对象，请重新盘点")
+    try:
+        note = sync_base(main_wt, base, allow_overlay=False, tip=tip)["action"]
+        if task and git(main_wt, "branch", "--show-current") == task:
+            if not head or sha_of(main_wt, "HEAD") != head or dirty_count(main_wt):
+                return note + "；主目录任务已变化，未切换", False
+            if any(w["branch"] == base for w in worktrees(main_wt)):
+                return note + f"；{base} 在其他目录检出，未切换", False
+            git(main_wt, "checkout", "--no-overwrite-ignore", "--no-recurse-submodules", "-q", base)
+            note += f"；主目录已从 {task} 切回 {base}"
+        current = workspace_current(main_wt, base)
+        if not current:
+            note += "；主目录未就绪（其他分支、未同步或有改动）"
+        return note, current
+    except Stop as exc:
+        return f"主目录未就绪：{exc}", False
 
 
 def delete_branch(main_wt: Path, branch: str, head: str) -> list[str]:
@@ -381,7 +410,10 @@ def delete_branch(main_wt: Path, branch: str, head: str) -> list[str]:
         notes.append(f"已删除本地分支 {branch}")
     else:
         notes.append(f"本地分支 {branch} 已不在 {head[:12]}，未删除")
-    remote = git(main_wt, "ls-remote", "origin", f"refs/heads/{branch}").split("\t")[0]
+    query = run(["git", "ls-remote", "origin", f"refs/heads/{branch}"], main_wt, check=False)
+    if query.returncode:
+        return [*notes, f"远端分支 {branch} 无法核验，未删除"]
+    remote = query.stdout.strip().split("\t")[0]
     if remote and remote != head:
         notes.append(f"远端分支 {branch} 已推进到 {remote[:12]}，未删除")
     elif remote:
@@ -391,19 +423,126 @@ def delete_branch(main_wt: Path, branch: str, head: str) -> list[str]:
     return notes
 
 
-def cleanup(main_wt: Path, top: Path, branch: str, head: str) -> list[str]:
-    """只删仍停在已合并 head 上的对象；等 CI 期间任何一处变了（切走、推进、被别处检出）就保留并说明。"""
-    # ponytail: git 没有「仍在 X 才删」的原子操作，回读与删除之间留有毫秒级窗口。不会丢数据：
-    # worktree remove 不带 --force，有改动或未跟踪文件会拒绝；本地分支按 OID 条件删除，删掉的只是已合并的指针。
-    if top == main_wt:
-        return [f"分支 {branch} 检出在主工作区，未切换也未删除"]
+def check_clean_tree(path: Path) -> None:
+    if any(line[:1] == "S" or line[:1].islower() for line in git(path, "ls-files", "-v", "-z").split("\0")):
+        raise Stop(f"{path} 存在跳过检查的文件")
+    if git(path, "status", "--porcelain", "-uall", "--ignored=matching", "--ignore-submodules=none"):
+        raise Stop(f"{path} 有改动、未跟踪或忽略文件")
+
+
+def check_origin(sub: Path, removal_roots: tuple[Path, Path]) -> None:
+    """随工作树一起被删除的本地 origin 不能作为备份。"""
+    url = git(sub, "remote", "get-url", "origin")
+    if url.startswith("file://"):
+        try:
+            parsed = urlsplit(url)
+            url = unquote(parsed.path, errors="strict")
+        except ValueError as exc:
+            raise Stop("子模块 file 远端格式错误") from exc
+        if parsed.netloc not in ("", "localhost") or parsed.query or parsed.fragment or not url.startswith("/") or "\0" in url:
+            raise Stop("无法核对子模块 file 远端")
+    elif url.startswith(("https://", "http://", "ssh://", "git://")) or re.match(r"^[\w.-]+@[\w.-]+:[^:]", url):
+        return
+    origin = (sub / url).resolve(strict=True)
+    store = Path(git(origin, "rev-parse", "--absolute-git-dir")).resolve(strict=True)
+    objects = Path(git(origin, "rev-parse", "--path-format=absolute", "--git-path", "objects")).resolve(strict=True)
+    if (objects / "info/alternates").exists() or any(
+            p.is_relative_to(root) for p in (origin, store, objects) for root in removal_roots):
+        raise Stop("子模块本地 origin 不是独立备份")
+    pending = [objects]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                if entry.is_symlink():
+                    raise Stop("子模块本地 origin 对象库包含符号链接，不能证明独立")
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(Path(entry.path))
+
+
+def check_modules(path: Path, allowed: bool, removal_roots: tuple[Path, Path]) -> bool:
+    """只接受标准布局的已检出子仓。不能从父仓干净推断子仓没有独有历史。"""
+    modules = Path(git(path, "rev-parse", "--absolute-git-dir")) / "modules"
+    checked = set()
+    for entry in git(path, "ls-files", "--stage", "-z").split("\0"):
+        if not entry.startswith("160000 "):
+            continue
+        meta, name = entry.split("\t", 1)
+        sub = path / name
+        if not (sub / ".git").exists():
+            if sub.exists() and (not sub.is_dir() or any(sub.iterdir())):
+                raise Stop(f"子模块 {sub} 不是空目录且缺少仓库")
+            continue
+        if not allowed:
+            raise Stop("已检出子模块；专项授权后使用 --allow-submodules")
+        store = Path(git(sub, "rev-parse", "--absolute-git-dir"))
+        if (sub.resolve() != sub or store not in (modules / name, sub / ".git") or store.resolve() != store
+                or git(sub, "rev-parse", "--show-toplevel") != str(sub)
+                or sha_of(sub, "HEAD") != meta.split()[1]):
+            raise Stop(f"子模块 {sub} 布局或版本不符")
+        if (store / "worktrees").exists() or (store / "index.lock").exists():
+            raise Stop(f"子模块 {sub} 有关联工作树或锁")
+        check_clean_tree(sub)
+        # 只相信此次从 origin 读到且本地可解析的分支 tip，不能用过期的跟踪引用证明已推送。
+        check_origin(sub, removal_roots)
+        remote = git(sub, "ls-remote", "--heads", "origin")
+        tips = {line.split("\t")[0] for line in remote.splitlines()}
+        local = set(git(sub, "for-each-ref", "--format=%(objectname)", "refs/remotes/origin").split())
+        published = tips & local
+        if not published or git(sub, "rev-list", "-1", "HEAD", "--all", "--reflog", "--not", *published):
+            raise Stop(f"子模块 {sub} 有未保全提交或无法证明已推送")
+        check_modules(sub, allowed, removal_roots)
+        checked.add(store)
+    if modules.exists():
+        stores = {p.parent for p in modules.rglob("HEAD") if (p.parent / "objects").is_dir()}
+        if not checked or any(not any(p == root or p.is_relative_to(root / "modules") for root in checked)
+                              for p in stores):
+            raise Stop(f"{path} 存在未核对的子模块存储")
+    return bool(checked)
+
+
+def verify_worktree(main_wt: Path, top: Path, branch: str | None, head: str) -> None:
+    if top == main_wt or top.resolve() != top:
+        raise Stop("主工作区或路径发生变化")
     wt = next((w for w in worktrees(main_wt) if w["path"] == top), None)
     if wt is None or wt["branch"] != branch or wt.get("HEAD") != head:
-        return [f"worktree {top} 已不在 {branch}@{head[:12]}，未清理"]
-    proc = run(["git", "worktree", "remove", str(top)], main_wt, check=False)
-    if proc.returncode != 0:
-        return [f"worktree 未删除（不强删）：{proc.stderr.strip()}；含 submodule 时按 git-worktree-ops 第 4 节处理"]
-    return [f"已删除 worktree {top}", *delete_branch(main_wt, branch, head)]
+        raise Stop(f"已不在 {branch or 'detached'}@{head[:12]}")
+    if "locked" in wt or "prunable" in wt:
+        raise Stop("已锁定或登记失效")
+    pids = occupying_pids(top)
+    if pids is None or set(pids) - {os.getpid()}:
+        raise Stop(f"进程占用或无法检查：{pids}")
+    if Path(git(top, "rev-parse", "--show-toplevel")) != top:
+        raise Stop("工作区登记与实际目录不一致")
+
+
+def removal_options(main_wt: Path, top: Path, branch: str | None, head: str,
+                    allow_submodules: bool) -> list[str]:
+    verify_worktree(main_wt, top, branch, head)
+    admin = Path(git(top, "rev-parse", "--absolute-git-dir")).resolve()
+    modules = check_modules(top, allow_submodules, (top, admin))
+    if modules:
+        # 远端取证可能耗时，不能拿取证前的工作区身份与占用快照强制移除。
+        verify_worktree(main_wt, top, branch, head)
+    check_clean_tree(top)
+    # 仅在事先明确授权且逐个证明子仓安全时选择 Git 的单次专用移除；失败绝不升级重试。
+    return ["--force"] if modules else []
+
+
+def cleanup(main_wt: Path, top: Path, branch: str | None, head: str,
+            allow_submodules: bool, *, apply: bool = True) -> list[str]:
+    options = removal_options(main_wt, top, branch, head, allow_submodules)
+    if not apply:
+        notes = [f"将删除 worktree {top}" + ("（含子模块）" if options else "")]
+        if branch:
+            notes.append(f"将删除本地与远端分支 {branch}（仍停在已合并 head 时）")
+        return notes
+    git(main_wt, "worktree", "remove", *options, str(top))
+    if top.exists() or any(w["path"] == top for w in worktrees(main_wt)):
+        raise Stop("删除后目录或登记仍存在")
+    notes = [f"已删除 worktree {top}"]
+    if branch:
+        notes.extend(delete_branch(main_wt, branch, head))
+    return notes
 
 
 def read_pr(repo: Path, branch: str, base: str, head: str, tries: int = 10, interval: int = 2) -> dict | None:
@@ -430,8 +569,8 @@ def ship(args: argparse.Namespace) -> dict:
                    "基线、默认分支与 main/master 不走收口")
     if dirty_count(top):
         raise Stop("工作区有未提交改动，先提交或保全再收口")
-    git(top, "fetch", "-q", "origin", base)
-    commits = git(top, "log", "--reverse", "--format=%s", f"origin/{base}..HEAD").splitlines()
+    tip = fetch_base(top, base)
+    commits = git(top, "log", "--reverse", "--format=%s", f"{tip}..HEAD").splitlines()
     if not commits:
         raise Stop(f"{branch} 相对 origin/{base} 没有新提交")
     head = sha_of(top, "HEAD")
@@ -468,14 +607,24 @@ def ship(args: argparse.Namespace) -> dict:
     if merged["state"] != "MERGED" or merged["baseRefName"] != base:
         raise Stop(f"PR #{pr['number']} 回读不是合入 {base} 的 MERGED：{merged}")
     merge_commit = (merged.get("mergeCommit") or {}).get("oid") or ""
-    git(top, "fetch", "-q", "origin", base)
+    tip = fetch_base(top, base)
     if not SHA_RE.fullmatch(merge_commit) or run(
-            ["git", "merge-base", "--is-ancestor", merge_commit, f"origin/{base}"], top, check=False).returncode:
+            ["git", "merge-base", "--is-ancestor", merge_commit, tip], top, check=False).returncode:
         raise Stop(f"合并提交 {merge_commit or '(空)'} 不在 origin/{base} 上，未更新基线也未清理")
     result["merge_commit"] = merge_commit
 
-    result["base_update"] = update_base(top, main_wt, base)
-    result["cleanup"] = [] if args.keep_worktree else cleanup(main_wt, top, branch, head)
+    restore = top == main_wt and not args.keep_worktree
+    result["base_update"], current = finish_base(main_wt, base, branch if restore else None, head, tip)
+    result["workspace_current"] = current
+    if args.keep_worktree:
+        result["cleanup"] = []
+    elif restore:
+        result["cleanup"] = delete_branch(main_wt, branch, head) if current else ["主目录未就绪，保留任务分支"]
+    else:
+        try:
+            result["cleanup"] = cleanup(main_wt, top, branch, head, args.allow_submodules)
+        except (Stop, OSError) as exc:
+            result["cleanup"] = [f"worktree {top} 未清理：{exc}"]
     return result
 
 
@@ -523,78 +672,68 @@ def collect_repos(repos: list[str], roots: list[str] | None) -> list[Path]:
     return uniq
 
 
-def clean_repo(repo: Path, apply: bool, use_gh: bool) -> dict:
-    """按 census 分类批量清理安全集：干净且已合并（或无独有提交）的 worktree、本地与远端分支。
-
-    默认 dry-run 只出清单；--apply 才删除，删除沿用 ship 的保护（remove 不带 force、本地按 OID
-    条件删、远端 force-with-lease 且 tip 必须等于盘点时的已合并 head），另查进程占用。基线、
-    main/master 与长期分支永不删除；保留集只报告不动。清完 prune 失效登记并快进基线。
-    """
+def clean_repo(repo: Path, apply: bool, use_gh: bool, task: str | None, allow_submodules: bool) -> dict:
+    """指定任务时只收该分支；无任务时批量清理，但不切换主目录的分支。"""
     rep = census_repo(repo, fetch=True, use_gh=use_gh)
-    repo = Path(rep["repo"])
-    main_wt = worktrees(repo)[0]["path"]
+    if rep["fetch_error"]:
+        raise Stop(f"fetch 失败，不依据过期引用清理：{rep['fetch_error']}")
     base = rep["base"]
+    primary = rep["items"][0]
+    main_wt = Path(primary["path"])
     actions, held = [], []
-    wt_targets, branch_targets, prunable = [], [], []
-    for row in rep["items"]:
-        if row["kind"] == "main":
-            continue  # 主工作区与基线永远不动，基线更新交给 sync
-        state = row.get("state", "")
-        if row["kind"] == "worktree":
-            if state.startswith("登记失效"):
-                prunable.append(row)
-            elif state not in CLEANABLE_WT_STATES:
-                held.append(f"worktree {row['path']}（{row['branch'] or 'detached'}）：{state}")
-            elif (pids := occupying_pids(Path(row["path"]))) is None:
-                held.append(f"worktree {row['path']}：占用检查不可用（无 /proc），保守保留")
-            elif pids:
-                held.append(f"worktree {row['path']}：进程占用 pid={','.join(map(str, pids))}，保留")
-            else:
-                wt_targets.append(row)
-        elif row["kind"] == "branch" and state == "已合并，可删除":
-            branch_targets.append(row)
-        else:
-            held.append(f"分支 {row['branch']}：{state}")
-
-    for row in wt_targets:
-        label = f"worktree {row['path']}" + (f"（分支 {row['branch']}）" if row["branch"] else "（detached）")
-        if not apply:
-            actions.append(f"将删除 {label}：{row['state']}")
-            if row["branch"]:
-                actions.append(f"将删除本地与远端分支 {row['branch']}（存在且仍停在已合并 head 时）")
-            continue
-        wt = next((w for w in worktrees(repo) if w["path"] == Path(row["path"])), None)
-        if wt is None or wt.get("HEAD") != row.get("head"):
-            actions.append(f"worktree {row['path']} 已不在盘点时的 head，未清理")
-            continue
-        if row["branch"]:
-            actions.extend(cleanup(main_wt, Path(row["path"]), row["branch"], row["head"]))
-        else:
-            proc = run(["git", "worktree", "remove", row["path"]], repo, check=False)
-            actions.append(f"已删除 worktree {row['path']}（detached）" if proc.returncode == 0
-                           else f"worktree 未删除（不强删）：{proc.stderr.strip()}")
-    for row in branch_targets:
-        if not apply:
-            actions.append(f"将删除本地与远端分支 {row['branch']}：{row['state']}")
-        else:
-            actions.extend(delete_branch(main_wt, row["branch"], row["head"]))
-    if prunable:
-        if apply:
-            run(["git", "worktree", "prune"], repo)
-            actions.append(f"已 prune {len(prunable)} 条失效 worktree 登记")
-        else:
-            actions.append(f"将 prune {len(prunable)} 条失效 worktree 登记")
-
+    restore = bool(task and primary["branch"] == task and primary["state"] in CLEANABLE_WT_STATES)
     if apply:
-        try:
-            main_note = sync_base(repo, base)["action"]
-        except Stop as exc:
-            main_note = f"main 未快进：{exc}"
+        main_note, current = finish_base(main_wt, base, task if restore else None, primary.get("head"), rep["base_tip"])
     else:
-        main_state = next((i.get("state", "") for i in rep["items"] if i["kind"] == "main"), "")
-        main_note = f"基线现状：{main_state}（--apply 时快进）" if main_state else "dry-run 不动基线"
-    return {"repo": str(repo), "base": base, "apply": apply, "fetch_error": rep["fetch_error"],
-            "actions": actions, "held": held, "main": main_note}
+        current = workspace_current(main_wt, base)
+        main_note = f"主目录现状：{primary['state']}（预览不切换、不快进）"
+    stale = False
+    for row in rep["items"]:
+        branch, state = row["branch"], row["state"]
+        if task and branch != task:
+            continue
+        if row["kind"] == "main":
+            if not task:
+                continue
+            if not restore or (apply and not current):
+                held.append(f"主目录任务分支 {branch}：{state}；{main_note}")
+                continue
+            if not apply:
+                actions.append(f"主目录安全切回 {base} 后才清理任务分支 {branch}")
+                continue
+        elif row["kind"] == "worktree":
+            top = Path(row["path"])
+            label = f"worktree {top}（{branch or 'detached'}）"
+            if state.startswith("登记失效") and not task:
+                stale = True
+                continue
+            if state not in CLEANABLE_WT_STATES:
+                held.append(f"{label}：{state}")
+                continue
+            try:
+                actions.extend(cleanup(main_wt, top, branch, row["head"], allow_submodules, apply=apply))
+            except (Stop, OSError) as exc:
+                held.append(f"{label}：{exc}")
+            continue
+        elif state != "已合并，可删除":
+            held.append(f"分支 {branch}：{state}")
+            continue
+        if apply:
+            actions.extend(delete_branch(main_wt, branch, row["head"]))
+        else:
+            actions.append(f"将删除本地与远端分支 {branch}：{state}")
+    if task and not any(row["branch"] == task for row in rep["items"]):
+        query = run(["git", "ls-remote", "origin", f"refs/heads/{task}"], main_wt, check=False)
+        if query.returncode:
+            held.append(f"远端分支 {task} 无法核验，未删除")
+        elif query.stdout.strip():
+            held.append(f"仅远端仍有分支 {task}，没有本地 head 对照，未删除")
+    if stale:
+        if apply:
+            git(main_wt, "worktree", "prune")
+        actions.append("已运行 worktree prune" if apply else "将运行 worktree prune")
+    return {"repo": rep["repo"], "base": base, "apply": apply, "fetch_error": None,
+            "actions": actions, "held": held, "main": main_note, "workspace_current": current}
 
 
 def print_clean(reports: list[dict]) -> None:
@@ -646,7 +785,13 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--no-ci-grace", type=int, default=90, help="一直没有 CI 时，等多少秒后按无 CI 处理")
     s.add_argument("--interval", type=int, default=15, help="轮询 CI 的间隔秒数")
 
+    cl.add_argument("--task", help="仅回收指定任务分支及其工作树；若主目录正是该已合并任务，安全切回基线")
+    for command in (cl, s):
+        command.add_argument("--allow-submodules", action="store_true",
+                             help="已明确授权含子模块的专用移除；子仓未保全仍保留")
     args = parser.parse_args(argv)
+    if args.cmd == "clean" and args.task is not None and (not args.task.strip() or args.roots or len(args.repos) > 1):
+        parser.error("--task 需要非空分支名且只允许单仓")
     try:
         if args.cmd == "census":
             reports = [census_repo(repo, args.fetch, not args.no_gh)
@@ -658,7 +803,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "sync":
             print(json.dumps(sync_base(Path(args.repo), args.base), ensure_ascii=False, indent=2))
         elif args.cmd == "clean":
-            reports = [clean_repo(repo, args.apply, not args.no_gh)
+            reports = [clean_repo(repo, args.apply, not args.no_gh, args.task, args.allow_submodules)
                        for repo in collect_repos(args.repos, args.roots)]
             if args.json:
                 print(json.dumps(reports, ensure_ascii=False, indent=2))
