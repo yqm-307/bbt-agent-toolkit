@@ -125,6 +125,106 @@ class BadCaseCliTests(unittest.TestCase):
         listed = json.loads(self.run_cli("list", "--format", "json").stdout)
         self.assertEqual(listed, [])
 
+    def test_retry_deduplicates_only_an_exact_scene(self) -> None:
+        scene = {
+            "session_id": "session-a",
+            "turn_ref": "msg-17",
+            "title": "Reported success too early",
+            "observed": "No check was run",
+        }
+        payload = json.dumps(scene)
+        original = json.loads(self.run_cli("record", "--json", payload).stdout)
+        for command in ("record", "create"):
+            with self.subTest(retry=command):
+                retried = json.loads(self.run_cli(command, "--json", payload).stdout)
+                self.assertEqual(retried["id"], original["id"])
+
+        # Each independent scene differs in exactly one component of the retry key.
+        expected = [tuple(scene.values())]
+        for field, value in (
+            ("session_id", "session-b"),
+            ("turn_ref", "msg-18"),
+            ("title", "Reported the wrong check"),
+            ("observed", "The check failed"),
+        ):
+            distinct = {**scene, field: value}
+            expected.append(tuple(distinct[key] for key in scene))
+            with self.subTest(changed=field):
+                created = json.loads(self.run_cli("record", "--json", json.dumps(distinct)).stdout)
+                self.assertNotEqual(created["id"], original["id"])
+
+        records = json.loads(self.run_cli("list", "--status", "all", "--format", "json").stdout)
+        self.assertCountEqual([tuple(record[key] for key in scene) for record in records], expected)
+
+    def test_invalid_group_tags_are_rejected_without_creating_records(self) -> None:
+        for tags in (["group:not-a-real-group"], ["group:verification", "group:scope"]):
+            with self.subTest(tags=tags):
+                result = self.run_cli(
+                    "record", "--title", "Invalid group", "--tags", json.dumps(tags), check=False
+                )
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+        records = json.loads(
+            self.run_cli("list", "--status", "all", "--include-deleted", "--format", "json").stdout
+        )
+        self.assertEqual(records, [])
+
+    def test_list_groups_active_cases_without_losing_details(self) -> None:
+        cases = (
+            ("open", "verification"),
+            ("open", "verification"),
+            ("reviewing", "verification"),
+            ("open", "scope"),
+            ("open", "unclassified"),
+            ("resolved", "verification"),
+        )
+        members = {}
+        details = []
+        for day, (status, group) in enumerate(cases, start=1):
+            # The two open verification cases are newest, so a row limit of 2
+            # before aggregation would leave just one group.
+            title = f"Incident {day}"
+            tags = ["regression"]
+            if group != "unclassified":
+                tags.append(f"group:{group}")
+            payload = {
+                "title": title,
+                "status": status,
+                "tags": tags,
+                "occurred_at": f"2025-01-{10 - day:02d}T00:00:00Z",
+            }
+            created = json.loads(self.run_cli("record", "--json", json.dumps(payload)).stdout)
+            details.append((created["id"], title, status))
+            if status != "resolved":
+                members.setdefault((group, status), []).append(created["id"])
+
+        with self.subTest(view="default"):
+            rows = json.loads(self.run_cli("list", "--format", "json").stdout)
+            self.assertEqual(len(rows), len(members))
+            self.assertCountEqual([(row["group"], row["status"]) for row in rows], members.keys())
+            for row in rows:
+                ids = members[(row["group"], row["status"])]
+                self.assertIn(row["id"], ids)
+                self.assertEqual(row["count"], len(ids))
+                self.assertCountEqual(row["ids"], ids)
+
+        with self.subTest(view="limited"):
+            rows = json.loads(self.run_cli("list", "--limit", "2", "--format", "json").stdout)
+            self.assertEqual(len(rows), 2)
+            keys = [(row.get("group"), row["status"]) for row in rows]
+            self.assertEqual(len(set(keys)), 2, keys)
+            for key, row in zip(keys, rows):
+                self.assertIn(key, members)
+                self.assertEqual(row["count"], len(members[key]))
+                self.assertCountEqual(row["ids"], members[key])
+
+        active_details = [detail for detail in details if detail[2] != "resolved"]
+        for args, expected in ((("--raw",), active_details), (("--status", "all"), details)):
+            with self.subTest(view=args):
+                rows = json.loads(self.run_cli("list", *args, "--format", "json").stdout)
+                self.assertCountEqual(
+                    [(row["id"], row["title"], row["status"]) for row in rows], expected
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

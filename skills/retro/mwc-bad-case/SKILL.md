@@ -49,6 +49,13 @@ related_skills: [mwc-chat-end, mwc-correct, mwc-recall]
 
 当用户没有点名 CRUD 动作时，按上下文选择最小动作：出现新的坏体验事件就 `record`；用户要找历史、列表或某一条就 `list` / `show`；用户补充现场、分析、标签或状态就 `update`；用户说删除、忽略或不再保留就执行可恢复的 `delete`；用户撤销删除再 `restore`。上下文足够时直接做，不把“你想增删改查哪一个”变成额外提问；只有无法判断对象或会误写不同事件时才问一个关键问题。
 
+## 去重与审阅
+
+写入前用 `groups` 查看可选主题，按最接近的失误选一个 `group:<key>` 放入 `tags`，不要按仓名、日期或措辞新建主题。无法归类选 `group:unclassified`。`chat-end` 缺组、重复组或未知组会被拒绝；旧记录和未指定组的手工记录归入待分类。更新标签时保留分组和无关标签。
+
+- `record` / `create` 在事务内核对活跃记录。同来源、会话字段一致，有消息定位或现场与证据且内容匹配的重放返回原 ID 和 `replayed: true`，不计新写入；独立现场、补充材料和已关闭后复发不因标题相似被吞掉。不同来源不自动合并。人工核实的历史重复可在副本标签中加 `duplicate-of:<原ID>`，仅在同组同状态、现场证据相同且会话不冲突时折叠计数，不改来源或回填会话。
+- 默认 `list` 先过滤，再按主题、状态折叠，最后应用 `--limit`。`count` 是去重现场数，`ids` 含所有原始 ID，`id` 只是最高严重度示例。主题是审阅入口，不是根因或批量处置单位。用 `list --raw --tag group:verification` 展开；超过 100 条时调大 `--limit`。`--status all`、已关闭状态和 `--include-deleted` 仍返回明细。
+
 ## 记录内容
 
 记录要让未来的人能重现当时发生了什么，而不是只留下“体验不好”这个结论。SQLite 的主表包含以下可查询字段：
@@ -81,13 +88,15 @@ python3 "$SKILL_DIR/scripts/bad_case_db.py" init
 常用命令：
 
 ```bash
+python3 "$SKILL_DIR/scripts/bad_case_db.py" groups
+
 # 记录：推荐用 JSON 文件承载现场、证据和分析，避免 shell 转义损坏原话
 python3 "$SKILL_DIR/scripts/bad_case_db.py" --db "$DB" record --json-file case.json
 
 # 查一条并查看所有更新事件
 python3 "$SKILL_DIR/scripts/bad_case_db.py" --db "$DB" show <case-id> --history
 
-# 默认只查待处理 open、处理中 reviewing；JSON/JSONL/CSV 均使用此过滤
+# 默认按组查看 open、reviewing；旧版逐条输出改用 list --raw
 python3 "$SKILL_DIR/scripts/bad_case_db.py" --db "$DB" list --format json
 python3 "$SKILL_DIR/scripts/bad_case_db.py" --db "$DB" list --category scope-drift --format csv
 

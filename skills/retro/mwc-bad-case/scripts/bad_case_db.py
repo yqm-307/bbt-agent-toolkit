@@ -17,6 +17,36 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
+GROUPS = {
+    "secrets": "敏感信息输出与外发",
+    "permission": "授权越界与保护绕行",
+    "git-target": "提交分支与变更归属",
+    "git-cleanup": "工作树清理与保全",
+    "review": "审查交接与放行证据",
+    "continuation": "已授权任务停在中途",
+    "approval": "重复请示与执行承诺",
+    "interruption": "中断、旧回复与未接住新指令",
+    "runtime": "运行副本与真实入口不一致",
+    "host-ui": "真实界面交互与宿主适配",
+    "visual": "视觉层次与可读性",
+    "verification": "验收缺项与结果夸大",
+    "diagnosis": "未经排除就判定根因",
+    "preflight": "环境、能力与基线误判",
+    "metrics": "性能指标与统计口径",
+    "evaluation": "实验设计与样本有效性",
+    "scope": "越出任务范围或漏掉目标",
+    "complexity": "过度设计与重复建设",
+    "ownership": "职责划分与多处同步",
+    "structure": "结构简化与接口边界",
+    "routing": "委派身份与模型路由",
+    "waiting": "长任务等待、资源与反馈",
+    "communication": "表达、简报与可操作性",
+    "rules": "检查规则与判断依据失配",
+    "skill": "技能编写与移植约定",
+    "tooling": "命令、路径与执行环境错误",
+    "unclassified": "待分类（不是同一根因）"
+}
+
 SCHEMA_VERSION = 1
 STATUSES = ("open", "reviewing", "resolved", "ignored", "deleted")
 JSON_FIELDS = ("context", "evidence", "analysis", "tags")
@@ -160,6 +190,13 @@ def load_payload(args: argparse.Namespace) -> dict[str, Any]:
     return payload
 
 
+def review_group(tags: list[str]) -> str:
+    names = [tag[6:] for tag in tags if tag.startswith("group:")]
+    if len(names) > 1 or (names and names[0] not in GROUPS):
+        raise ValueError("use one group:<key> tag; run groups for supported keys")
+    return names[0] if names else "unclassified"
+
+
 def validate_payload(payload: dict[str, Any], *, creating: bool) -> dict[str, Any]:
     unknown = sorted(set(payload) - (ALL_FIELDS | {"id"}))
     if unknown:
@@ -203,6 +240,11 @@ def validate_payload(payload: dict[str, Any], *, creating: bool) -> dict[str, An
             isinstance(tag, str) and tag.strip() for tag in result["tags"]
         ):
             raise ValueError("tags must be a JSON array of non-empty strings")
+        review_group(result["tags"])
+        if creating and result["source"] == "chat-end" and not any(
+            tag.startswith("group:") for tag in result["tags"]
+        ):
+            raise ValueError("chat-end requires a group:<key> tag; run groups")
     return result
 
 
@@ -243,11 +285,40 @@ def append_event(
     )
 
 
+def same_event(left: dict[str, Any], right: dict[str, Any]) -> bool:
+    # A shared title or category is not evidence of a replay.
+    linked = any(f"duplicate-of:{a.get('id')}" in b["tags"] for a, b in ((left, right), (right, left)) if a.get("id") and b.get("id"))
+    if not linked and (left.get("session_id") != right.get("session_id") or left["source"] != right["source"]):
+        return False
+    if left.get("session_id") and right.get("session_id") and left["session_id"] != right["session_id"]:
+        return False
+    anchored = (left.get("session_id") and right.get("session_id") and left.get("turn_ref")) or (
+        left.get("observed") and left.get("evidence")
+    )
+    fields = ("title", "turn_ref", "occurred_at", "scene", "goal", "observed", "expected",
+              "experience", "correction", "evidence", "context")
+    return bool(anchored) and all(left.get(k) == right.get(k) for k in fields)
+
+
 def create_case(connection: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, Any]:
     payload = validate_payload(payload, creating=True)
     case_id = payload.pop("id", None) or f"bc-{uuid.uuid4().hex[:16]}"
     if not isinstance(case_id, str) or not case_id.startswith("bc-"):
         raise ValueError("id must start with 'bc-'")
+    connection.execute("BEGIN IMMEDIATE")
+    if payload["status"] in ("open", "reviewing"):
+        rows = connection.execute(
+            "SELECT * FROM bad_cases WHERE title = ? AND status IN ('open', 'reviewing')",
+            (payload["title"],),
+        )
+        for row in rows:
+            previous = decode_row(row)
+            if same_event(payload, previous) and all(
+                payload.get(k) == previous.get(k)
+                for k in ("category", "severity", "confidence", "analysis", "tags")
+            ):
+                connection.commit()
+                return {**previous, "replayed": True}
     now = utc_now()
     payload["created_at"] = now
     payload["updated_at"] = now
@@ -279,8 +350,17 @@ def update_case(
     payload.pop("id", None)
     if not payload:
         raise ValueError("at least one field is required for update")
-    if fetch_case(connection, case_id) is None:
+    own_transaction = not connection.in_transaction
+    if own_transaction:
+        connection.execute("BEGIN IMMEDIATE")
+    previous = fetch_case(connection, case_id)
+    if previous is None:
         raise ValueError(f"case not found: {case_id}")
+    if "source" in payload or "tags" in payload:
+        merged = {**previous, **payload}
+        if merged["source"] == "chat-end" and not any(tag.startswith("group:") for tag in merged["tags"]):
+            raise ValueError("chat-end requires a group:<key> tag; run groups")
+        review_group(merged["tags"])
     changes = []
     values: list[Any] = []
     for field, value in payload.items():
@@ -292,7 +372,8 @@ def update_case(
     values.extend([now, case_id])
     connection.execute(f"UPDATE bad_cases SET {', '.join(changes)} WHERE id = ?", values)
     append_event(connection, case_id, event_type, {"changes": payload})
-    connection.commit()
+    if own_transaction:
+        connection.commit()
     return fetch_case(connection, case_id)  # type: ignore[return-value]
 
 
@@ -311,6 +392,32 @@ def delete_case(
     return fetch_case(connection, case_id)  # type: ignore[return-value]
 
 
+def review_queue(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    buckets: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for record in records:
+        try:
+            group = review_group(record["tags"])
+        except ValueError:
+            group = "unclassified"
+        key = group, record["status"]
+        buckets.setdefault(key, []).append(record)
+    queue = []
+    for (group, status), members in buckets.items():
+        by_title: dict[str, list[dict[str, Any]]] = {}
+        # Count named sessions first: a missing session must never bridge two known sessions.
+        for member in sorted(members, key=lambda item: not item["session_id"]):
+            candidates = by_title.setdefault(member["title"], [])
+            if not any(same_event(member, other) for other in candidates):
+                candidates.append(member)
+        example = max(members, key=lambda item: item["severity"] or 0)
+        queue.append({
+            "group": group, "status": status, "title": GROUPS[group],
+            "count": sum(map(len, by_title.values())), "ids": [item["id"] for item in members],
+            "id": example["id"], "severity": example["severity"], "example": example["title"],
+        })
+    return sorted(queue, key=lambda item: (item["severity"] or 0, item["count"]), reverse=True)
+
+
 def list_cases(
     connection: sqlite3.Connection,
     *,
@@ -321,6 +428,7 @@ def list_cases(
     tag: str | None,
     include_deleted: bool,
     limit: int,
+    raw: bool = False,
 ) -> list[dict[str, Any]]:
     if limit < 1:
         raise ValueError("limit must be positive")
@@ -356,6 +464,8 @@ def list_cases(
     records = [decode_row(row) for row in rows]
     if tag:
         records = [record for record in records if tag in record["tags"]]
+    if not raw and not include_deleted and status in (None, "open", "reviewing"):
+        records = review_queue(records)
     return records[:limit]
 
 
@@ -388,8 +498,11 @@ def print_records(records: list[dict[str, Any]], output_format: str) -> None:
         for record in records:
             print(json.dumps(record, ensure_ascii=False, sort_keys=True))
         return
+    grouped = bool(records and "group" in records[0])
     if output_format == "csv":
         fields = ["id", "title", "status", "source", "session_id", "category", "severity", "confidence", "occurred_at", "updated_at"]
+        if grouped:
+            fields = list(records[0])
         writer = csv.DictWriter(sys.stdout, fieldnames=fields, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(records)
@@ -398,6 +511,8 @@ def print_records(records: list[dict[str, Any]], output_format: str) -> None:
         print("(no records)")
         return
     fields = ("id", "status", "category", "severity", "title")
+    if grouped:
+        fields = ("group", "status", "count", "severity", "title", "id", "example")
     print("\t".join(fields))
     for record in records:
         print("\t".join(str(record.get(field) or "") for field in fields))
@@ -420,6 +535,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(dest="command", required=True)
 
+    commands.add_parser("groups", help="show supported review groups")
     commands.add_parser("init", help="create the database and schema")
 
     create = commands.add_parser("create", aliases=["record"], help="create one bad-case record")
@@ -431,6 +547,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     listing = commands.add_parser("list", help="list open/reviewing records by default")
     listing.add_argument("--status", choices=(*STATUSES, "all"), help="explicit status, or all non-deleted records")
+    listing.add_argument("--raw", action="store_true", help="show each observation instead of review groups")
     listing.add_argument("--category")
     listing.add_argument("--session-id")
     listing.add_argument("--query")
@@ -459,6 +576,9 @@ def main(argv: Iterable[str] | None = None) -> int:
     path = resolve_db(args.db)
     connection: sqlite3.Connection | None = None
     try:
+        if args.command == "groups":
+            print_json(GROUPS)
+            return 0
         connection = connect(path)
         if args.command == "init":
             print_json({"db": str(path), "schema_version": SCHEMA_VERSION})
@@ -481,6 +601,7 @@ def main(argv: Iterable[str] | None = None) -> int:
                 tag=args.tag,
                 include_deleted=args.include_deleted,
                 limit=args.limit,
+                raw=args.raw,
             )
             print_records(records, args.format)
         elif args.command == "update":
