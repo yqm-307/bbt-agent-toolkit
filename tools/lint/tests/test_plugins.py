@@ -366,11 +366,18 @@ class PluginCliTest(unittest.TestCase):
 
         unassigned = {key: value for key, value in self.command.items() if key != 'file'}
         missing_directory = dict(file=str(other), arguments=['c++', '-std=c++17', '-c', str(other)])
+        driver, standard, compile_only, _ = self.command['arguments']
+        other_entry = dict(self.command, file=str(other))
+        flags = [driver, standard, compile_only]
         cases = (
             ('missing-file', unassigned, selected, 2),
             ('wrong-file-type', dict(unassigned, file=1), selected, 2),
             ('unselected-missing-directory', missing_directory, selected, 0),
             ('selected-missing-directory', missing_directory, (*selected, other.name), 2),
+            ('driver-only', dict(other_entry, arguments=[driver]), (*selected, other.name), 2),
+            ('flags-only', dict(other_entry, arguments=flags), (*selected, other.name), 2),
+            ('repeated-source', dict(other_entry, arguments=[*flags, str(other), str(other)]),
+             (*selected, other.name), 2),
         )
         for case, bad_entry, tus, expected in cases:
             with self.subTest(case=case):

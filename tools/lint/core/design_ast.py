@@ -105,6 +105,7 @@ def rebuild_args(directory, path, args):
     """Rebuild a syntax-only argv. Never execute the driver or forward output paths."""
     safe = ['/usr/bin/c++', '-fsyntax-only']
     language = None
+    source_count = 0
     args = iter(args)
     for arg in args:
         if arg in ('-I', '-isystem', '-iquote') or (arg.startswith('-I') and len(arg) > 2):
@@ -131,10 +132,14 @@ def rebuild_args(directory, path, args):
             continue
         elif KEEP_ARGUMENTS.fullmatch(arg):
             safe.append(arg)
-        elif arg in ('-c', '-fsyntax-only') or (not arg.startswith(('-', '@')) and (directory / arg).resolve() == path):
+        elif arg in ('-c', '-fsyntax-only'):
             continue
+        elif not arg.startswith(('-', '@')) and (directory / arg).resolve() == path:
+            source_count += 1
         else:
             raise AstError(f'unsupported CDB option {arg!r}')
+    if source_count != 1:
+        raise AstError(f'expected exactly one source input matching {path}, got {source_count}')
     language = language or ('c' if path.suffix == '.c' else 'c++')
     safe.extend(('-x', language))
     return safe

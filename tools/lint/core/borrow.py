@@ -99,7 +99,8 @@ class BorrowScan:
             if node['kind'] == 'Var':
                 if self.policy.owner(node):
                     owners[address(node)] = node
-                elif (origin := self.policy.borrow(node)) in owners:
+                # An inner vector can borrow an outer element and lend its own elements.
+                if (origin := self.policy.borrow(node)) in owners:
                     if self.has_jump or nonlinear:
                         self.gap(node)
                     else:

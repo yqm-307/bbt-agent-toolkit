@@ -15,7 +15,7 @@ import sys
 import tempfile
 import unittest
 
-from _generic_fixtures import FILES, GAP_FILES, HITS, KEYS, materialize, sites
+from _generic_fixtures import FILES, GAP_FILES, HITS, KEYS, loan, materialize, sites
 
 
 CLI = Path(__file__).resolve().parents[1] / 'bbt_check.py'
@@ -129,6 +129,33 @@ class GenericChecks(unittest.TestCase):
                 self.assertEqual(single['guidance'][key], combined['guidance'][key])
                 union.extend(single['findings'])
         self.assertCountEqual(combined['findings'], union)
+
+    def test_nested_vector_references_and_value_copy(self):
+        owner = 'std::vector<std::vector<int>> v{{1}}'
+        path = 'nested.cpp'
+        source = '#include <vector>\n' + ''.join((
+            loan('deduced_clear', owner, 'auto& r = v.front()', 'v.clear()', 'r.size()'),
+            # clangd may spell auto& as value_type& rather than the vector type.
+            loan('outer_clear', owner, 'std::vector<int>& r = v.front()', 'v.clear()', 'r.size()'),
+            loan('outer_push', owner, 'std::vector<int>& r = v.front()', 'v.push_back({2})', 'r.size()'),
+            loan('outer_pop', owner, 'std::vector<int>& r = v.back()', 'v.pop_back()', 'r.size()'),
+            loan('copy', owner, 'auto r = v.front()', 'v.clear()', 'r.size()'),
+            loan('inner_clear', f'{owner};\n    std::vector<int>& inner = v.front()',
+                 'auto& r = inner.front()', 'inner.clear()', 'r'),
+        ))
+        root, _ = self.project('nested', {path: source})
+        checks = ('B01', 'B06', 'V02')
+        report = self.scan(root, *checks)
+        self.assert_complete(report, checks, 1)
+        self.assertEqual(report['parsed'], [path])
+        where = sites(source)
+        self.assertCountEqual(
+            [(row['id'], row['file'], row['line'], row['symbol']) for row in report['findings']],
+            [(alias, path, where[f'{case} use'], 'r') for alias, case in (
+                ('V02', 'deduced_clear'), ('V02', 'outer_clear'), ('B01', 'outer_push'),
+                ('B06', 'outer_pop'), ('V02', 'inner_clear'),
+            )],
+        )
 
     def test_unsupported_flow_is_a_gap_and_keeps_earlier_evidence(self):
         root, cdb = self.project('flow', GAP_FILES, cdb_name='custom.json')
