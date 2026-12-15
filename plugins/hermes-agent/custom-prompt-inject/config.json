@@ -63,6 +63,19 @@
       }
     },
     {
+      "id": "encourage-sol",
+      "slot": "encourage",
+      "prompt": "prompts/encourage/sol.md",
+      "inject_into": [
+        "system_prompt",
+        "user_context"
+      ],
+      "when": {
+        "subagent": false,
+        "model_regex": "(?:^|/)gpt-6\\.2-sol(?:$|[-/])"
+      }
+    },
+    {
       "id": "encourage-openai",
       "slot": "encourage",
       "prompt": "prompts/encourage/openai.md",
@@ -120,6 +133,19 @@
       "when": {
         "subagent": false,
         "model_regex": "(?:^|/)gpt-6\\.3-astra(?:$|[-/])"
+      }
+    },
+    {
+      "id": "expression-sol",
+      "slot": "expression",
+      "prompt": "prompts/expression/sol.md",
+      "inject_into": [
+        "system_prompt",
+        "user_context"
+      ],
+      "when": {
+        "subagent": false,
+        "model_regex": "(?:^|/)gpt-6\\.2-sol(?:$|[-/])"
       }
     },
     {
