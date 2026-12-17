@@ -98,6 +98,7 @@ IGNORED = re.compile(
 # never forwarded, so a syntax-only run cannot produce file side effects.
 PAIRED_IGNORED = frozenset({'-o', '-MF', '-MT', '-MQ'})
 
+INCLUDE_FLAGS = ('-I', '-isystem', '-iquote')
 SOURCE_LANGUAGES = frozenset({'c', 'c++', 'c-header', 'c++-header'})
 
 
@@ -108,11 +109,16 @@ def rebuild_args(directory, path, args):
     source_count = 0
     args = iter(args)
     for arg in args:
-        if arg in ('-I', '-isystem', '-iquote') or (arg.startswith('-I') and len(arg) > 2):
-            flag, value = (arg, next(args, '')) if arg in ('-I', '-isystem', '-iquote') else ('-I', arg[2:])
+        if arg.startswith(INCLUDE_FLAGS):
+            if arg in INCLUDE_FLAGS:
+                flag, value = arg, next(args, '')
+            else:
+                flag = next(flag for flag in INCLUDE_FLAGS if arg.startswith(flag))
+                value = arg[len(flag):]
             if not value or value.startswith(('-', '@')):
                 raise AstError(f'invalid include directory {arg!r}')
-            safe.extend((flag, str((directory / value).resolve())))
+            # A missing component before '..' must still prevent include lookup.
+            safe.extend((flag, os.path.join(directory, value)))
         elif arg == '-x':
             value = next(args, '')
             if value not in SOURCE_LANGUAGES:

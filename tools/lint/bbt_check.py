@@ -23,6 +23,23 @@ from design_ast import analyze
 SUFFIXES = {'.cc', '.cpp', '.cxx', '.C', '.c++'}
 
 
+def parse_header_roots(values):
+    roots = {}
+    for value in values:
+        package, _, directory = value.partition('=')
+        if not package.strip() or not directory:
+            raise ValueError(f'expected --header-root PACKAGE=DIR, got {value!r}')
+        if package in roots:
+            raise ValueError(f'duplicate --header-root for package {package!r}')
+        path = Path(directory)
+        if (not path.is_absolute() or not path.is_dir() or path.resolve(strict=True) != path
+                or HERE.is_relative_to(path)):
+            raise ValueError(f'--header-root {value!r} requires an existing canonical absolute directory '
+                             'without symlinks that does not contain the tool installation')
+        roots[package] = path
+    return roots
+
+
 def inputs(root, selected, report):
     if selected:
         for name in sorted(set(selected)):
@@ -67,14 +84,24 @@ def load_sources(root, selected, report):
 
 class Context:
     """One package's analysis state. The source text and ASTs are shared, not re-parsed."""
-    def __init__(self, root, cdb, sources, trees, lang, checks):
+    def __init__(self, root, cdb, sources, trees, lang, checks, header_root=None, pinned_headers=None):
         self.root, self.cdb, self.lang = root, cdb, lang
+        self._header_root = header_root or root
+        self._pinned_headers = MappingProxyType(pinned_headers or {})
         self.sources = MappingProxyType(sources)
         self.checks = frozenset(c.source_ref for c in checks)
         self.state = {}
         self.partial = set()
         self.declarations = set()
         self._trees = trees
+
+    @property
+    def header_root(self):
+        return self._header_root
+
+    @property
+    def pinned_headers(self):
+        return self._pinned_headers
 
     def ast(self, result, code='NO_AST'):
         # The driver reports missing input once per TU, also for checks not calling ast().
@@ -90,8 +117,8 @@ def run_checks(args, root, sources, packages, report):
         return
 
     trees, active, headers = [], {}, {}
-    for pin, module, checks in packages:
-        ctx = Context(root, cdb, sources, trees, args.lang, checks)
+    for pin, module, checks, header_root, pinned_headers in packages:
+        ctx = Context(root, cdb, sources, trees, args.lang, checks, header_root, pinned_headers)
         name = pin['package']
         if hasattr(module, 'prepare'):
             try:
@@ -155,6 +182,8 @@ def main():
     parser.add_argument('--cdb', type=Path, help='default: ROOT/compile_commands.json')
     parser.add_argument('--tu', action='append', help='relative C++ file; repeat to limit scope')
     parser.add_argument('--plugin', type=Path, action='append', default=[], help='absolute trusted manifest; repeatable')
+    parser.add_argument('--header-root', metavar='PACKAGE=DIR', action='append', default=[],
+                        help='canonical absolute directory of pinned contract headers; repeatable')
     parser.add_argument('--check', action='append', help='rule ID, key or slug; repeatable, default: all loaded rules')
     parser.add_argument('--lang', choices=['en', 'zh'], default='en')
     parser.add_argument('--format', choices=['diagnostic', 'json'], default='diagnostic')
@@ -170,7 +199,8 @@ def main():
                 raise ValueError('use a source directory that does not contain the tool installation')
             if args.timeout <= 0:
                 raise ValueError('--timeout must be positive')
-            packages = list(select(root, args.plugin, args.check, report))
+            header_roots = parse_header_roots(args.header_root)
+            packages = list(select(root, args.plugin, args.check, report, header_roots))
             sources = load_sources(root, args.tu, report)
             if sources and packages:
                 run_checks(args, root, sources, packages, report)
