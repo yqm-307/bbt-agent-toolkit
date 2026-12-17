@@ -313,7 +313,8 @@ def analyze(root, cdb, sources, timeout, *, inspect=None, declaration_sources=No
             if args[-2:] != ('-x', 'c++'):
                 skipped[relative] = 'no common C++ configuration for declaration probe'
                 continue
-            header = str(root / relative)
+            header_path = Path(relative) if Path(relative).is_absolute() else (root / relative)
+            header = str(header_path)
             selected[relative] = {'directory': str(root), 'file': header, 'arguments': [*args, header]}
             headers.add(relative)
         sources = sources | declaration_sources
@@ -337,13 +338,13 @@ def analyze(root, cdb, sources, timeout, *, inspect=None, declaration_sources=No
                 clangd.send('initialized', {})
                 # Follow actual include links from the main files before handling
                 # any standalone probes. Never open a shared header twice.
-                pending = {(root / p).as_uri(): p for p in headers}
+                pending = {(Path(p) if Path(p).is_absolute() else (root / p)).as_uri(): p for p in headers}
                 queue = deque(sorted(selected.keys() - headers))
                 while queue or pending:
                     if not queue:
                         queue.append(pending.pop(min(pending)))
                     path = queue.popleft()
-                    uri = (root / path).as_uri()
+                    uri = (Path(path) if Path(path).is_absolute() else (root / path)).as_uri()
                     doc = {'uri': uri}
                     clangd.send('textDocument/didOpen', {'textDocument': dict(doc, languageId='cpp', version=1,
                                                                              text=sources[path])})
