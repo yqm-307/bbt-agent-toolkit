@@ -22,6 +22,9 @@ class Check:
     lexical: str = ''
     missing_codes: tuple = ()
     guidance: Callable[[bool], dict] | None = None
+    opt_in: bool = False
+    uses_shared: bool = False
+    gap_ref: str = ''
 
     @property
     def key(self):

@@ -8,6 +8,7 @@ from types import ModuleType
 
 from design import Check, aliases, canonical_key
 import rules
+from rules.stack_objects import STACK_CHECKS
 
 
 API = 1
@@ -89,7 +90,7 @@ def load_plugin(path, root, installed, header_roots=None):
             or module.CONTRACT != pin['contract']):
         raise ValueError(f"{pin['package']}: expected API {API}, version {pin['version']}, contract {pin['contract']}; "
                          f"got API {module.API!r}, version {module.VERSION!r}, contract {module.CONTRACT!r}")
-    for callback in ('prepare', 'inspect'):
+    for callback in ('prepare', 'inspect', 'publish_context'):
         if hasattr(module, callback):
             require_sync(getattr(module, callback))
     if hasattr(module, 'prepare') and not hasattr(module, 'inspect'):
@@ -114,33 +115,66 @@ def register(existing, checks):
     return updated
 
 
+def resolve_checks(registry, requested):
+    names = aliases(registry)
+    enabled, unknown = set(), []
+    for name in requested:
+        try:
+            enabled.add(canonical_key(name, registry, names))
+        except ValueError as error:
+            unknown.append(str(error))
+    return enabled, unknown
+
+
+def builtin_requests(requested):
+    # Before validating inputs, explicit built-in names are all we can resolve.
+    registry = {check.key: check for check in rules.CHECKS}
+    enabled, unknown = resolve_checks(registry, requested or ())
+    return sorted(registry[k].source_ref for k in enabled), bool(unknown)
+
+
+def ast_input_gap(report, *, unmatched=False):
+    checks = set(report.data['checks'])
+
+    def gap(code, reason, path='.'):
+        if unmatched or not checks or checks - STACK_CHECKS:
+            report.gap(code, reason, path)
+        if checks & STACK_CHECKS:
+            report.gap(code, reason, path, rule='S07')
+
+    return gap
+
+
 def select(root, manifests, requested, report, header_roots=None):
     """Register a package atomically. A rejected package never displaces a working check."""
     registry = register({}, rules.CHECKS)
     generic = dict(package='generic', version=VERSION, api=API, contract='none', headers={})
     packages = {'generic': (generic, rules, root, {})}
     header_roots = header_roots or {}
+    failures = []
     if 'generic' in header_roots:
-        report.gap('PLUGIN', "--header-root for 'generic' requires a contract with pinned headers")
+        failures.append(('PLUGIN', "--header-root for 'generic' requires a contract with pinned headers"))
     for path in manifests:
         try:
             pin, module, hroot, pinned = load_plugin(path, root, packages, header_roots)
             registry = register(registry, module.CHECKS)
             packages[pin['package']] = (pin, module, hroot, pinned)
         except (Exception, SystemExit) as error:
-            report.gap('PLUGIN', f'{path}: {error!r}; restore the pinned plugin and matching headers')
+            failures.append(('PLUGIN', f'{path}: {error!r}; restore the pinned plugin and matching headers'))
     for package in sorted(header_roots.keys() - packages.keys()):
-        report.gap('PLUGIN', f'--header-root for package {package!r} did not match a loaded plugin')
-    names = aliases(registry)
-    enabled = set()
-    for name in requested or registry:
-        try:
-            enabled.add(canonical_key(name, registry, names))
-        except ValueError as error:
-            report.gap('UNKNOWN_CHECK', f'{error}; verify --check and installed packages')
+        failures.append(('PLUGIN', f'--header-root for package {package!r} did not match a loaded plugin'))
+    default = (key for key, check in registry.items() if not check.opt_in)
+    enabled, unknown = resolve_checks(registry, requested or default)
+    failures.extend(('UNKNOWN_CHECK', f'{error}; verify --check and installed packages') for error in unknown)
     report.data['checks'] = sorted(registry[k].source_ref for k in enabled)
+    # Plugin loading precedes rule selection; classify its failures only once
+    # the actual checks (including aliases and defaults) are known.
+    input_gap = ast_input_gap(report)
+    for code, reason in failures:
+        (input_gap if code == 'PLUGIN' else report.gap)(code, reason)
+    uses_shared = any(registry[k].uses_shared for k in enabled)
     for pin, module, hroot, pinned in packages.values():
         selected = [c for c in module.CHECKS if c.key in enabled]
         report.data['packages'].append(dict(pin, header_root=str(hroot), checks=[c.key for c in selected]))
-        if selected:
+        if selected or (uses_shared and hasattr(module, 'publish_context')):
             yield pin, module, selected, hroot, pinned
