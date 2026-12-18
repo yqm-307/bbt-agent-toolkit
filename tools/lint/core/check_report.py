@@ -38,7 +38,8 @@ class Report:
                     continue  # The driver already reported the missing TU and its cause.
                 path, _, rest = detail.partition(':')
                 number = rest.partition(':')[0]
-                self.gap(code, detail, path, int(number) if number.isdecimal() else 1, result.check.source_ref)
+                self.gap(code, detail, path, int(number) if number.isdecimal() else 1,
+                         result.check.gap_ref or result.check.source_ref)
 
     def collect(self, package, result):
         check = result.check
@@ -89,7 +90,7 @@ class Report:
             for row in rows:
                 print(one_line(f"{row['file']}:{row['line']}: {row['severity']} [{row['id']}] "
                                f"{row['key']}: {row['message']}"))
-                if row['package'] == 'generic':
+                if row['package'] == 'generic' and ('borrow' in row['facts'] or 'buffer' in row['facts']):
                     print_safety_sites(sources[row['file']].split('\n'), row['facts'], self.zh)
                 else:
                     if row['contract_ref']:
@@ -102,6 +103,8 @@ class Report:
                                f"{gap['code']}: {gap['reason']}"))
             print(f"bbt-check {VERSION}: {len(self.data['parsed'])}/{len(self.data['targets'])} TU, "
                   f"{len(rows)} findings, {len(self.data['gaps'])} gaps")
+            if coverage := self.data.get('stack_coverage'):
+                print('Stack coverage: ' + one_line(json.dumps(coverage, ensure_ascii=False)))
         return status
 
 

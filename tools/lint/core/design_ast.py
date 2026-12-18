@@ -1,6 +1,7 @@
 """Clangd AST input for design checks. A CDB is data, never a command to run."""
 # Source: bbtools-pub tools/lint/core/design_ast.py.
 from collections import deque
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from urllib.parse import unquote, urlsplit
 
 
 def source_range(text, span):
@@ -92,6 +94,7 @@ IGNORED = re.compile(
     r'|-w'
     r'|-g[0123]?'
     r'|-f(?:diagnostics|diagnostic|debug|color|report|record|verbose-asm)[^\x00\r\n]*'
+    r'|-f(?:no-)?stack-usage|-f(?:no-)?callgraph-info(?:=(?:su|da)(?:,(?:su|da))?)?'
     r'|-MD|-MMD|-MP)\Z')
 
 # Output/dependency-file targets consume one value; the value is validated and discarded,
@@ -284,7 +287,59 @@ class Clangd:
                     return message['result']
 
 
-def analyze(root, cdb, sources, timeout, *, inspect=None, declaration_sources=None, metrics=None):
+@contextmanager
+def open_document(clangd, uri, text):
+    doc = {'uri': uri}
+    clangd.send('textDocument/didOpen', {'textDocument': dict(doc, languageId='cpp', version=1, text=text)})
+    try:
+        yield doc
+    finally:
+        clangd.send('textDocument/didClose', {'textDocument': doc})
+
+
+def set_probe_command(clangd, path, command):
+    # Use this TU's sanitized flags, not clangd's heuristic choice of another includer.
+    clangd.send('workspace/didChangeConfiguration', {'settings': {'compilationDatabaseChanges': {
+        str(path): {'workingDirectory': command['directory'],
+                    'compilationCommand': [*command['arguments'][:-1], str(path)]},
+    }}})
+
+
+def local_header(root, uri):
+    parts = urlsplit(uri)
+    if parts.scheme != 'file' or parts.netloc or parts.query or parts.fragment:
+        return None
+    path = Path(unquote(parts.path))
+    if (path.is_relative_to(root) and path.suffix in {'.h', '.hh', '.hpp', '.hxx', '.inc', '.inl', '.ipp'}
+            and path.resolve() == path and path.is_file()):
+        return path
+    return None
+
+
+# Ask the configured frontend for scalar widths rather than assuming a host ABI.
+SCALAR_TYPES = ('char', 'signed char', 'unsigned char', 'char8_t', 'char16_t', 'char32_t', 'wchar_t',
+                'bool', 'short', 'unsigned short', 'int', 'unsigned int', 'long', 'unsigned long',
+                'long long', 'unsigned long long', 'float', 'double', 'long double', '__int128',
+                'unsigned __int128', 'void *')
+
+
+def scalar_sizes(clangd, probe, command):
+    set_probe_command(clangd, probe, command)
+    source = ''.join(f'char b{i}[sizeof({ty})];\n' for i, ty in enumerate(SCALAR_TYPES) if ty != 'char8_t')
+    source += '#ifdef __cpp_char8_t\nchar b3[sizeof(char8_t)];\n#endif\n'
+    with open_document(clangd, probe.as_uri(), source) as doc:
+        tree = clangd.call('textDocument/ast', {'textDocument': doc}) or {}
+    sizes = {}
+    for node in children(tree):
+        var = re.fullmatch(r'b(\d+)', node.get('detail') or '')
+        extent = re.fullmatch(r'char\[([1-9][0-9]*)\]', next(iter(types(node)), ''))
+        if node['kind'] == 'Var' and var and extent:
+            sizes[SCALAR_TYPES[int(var[1])]] = int(extent[1])
+    return sizes
+
+
+def analyze(root, cdb, sources, timeout, *, inspect=None, declaration_sources=None, metrics=None,
+            missing_commands=None):
     """Yield per-TU trees and diagnostics for one configuration; no global index.
 
     If supplied, increment the caller's processes, tu_ast and header_ast counters
@@ -295,6 +350,8 @@ def analyze(root, cdb, sources, timeout, *, inspect=None, declaration_sources=No
     if not binary or Path(binary).resolve().is_relative_to(root):
         raise AstError('trusted clangd outside --root is not on absolute PATH entries')
     selected, skipped = commands(root, cdb, sources)
+    if missing_commands is not None:
+        missing_commands.update(sources.keys() - selected.keys() - skipped.keys())
     if not selected and not skipped:
         raise AstError('no CDB entries for selected source files')
     headers = set()
@@ -329,10 +386,11 @@ def analyze(root, cdb, sources, timeout, *, inspect=None, declaration_sources=No
                 clangd.call('initialize', {'rootUri': root.as_uri(),
                                            'capabilities': {'textDocument': {'documentSymbol': symbols}}})
                 clangd.send('initialized', {})
-                # Follow actual include links from the main files before handling
-                # any standalone probes. Never open a shared header twice.
+                # Schedule each declaration AST once. Layout hover probes are
+                # separate and use the configuration of their requesting TU.
                 pending = {(root / p).as_uri(): p for p in headers}
                 queue = deque(sorted(selected.keys() - headers))
+                scalar_cache = {}
                 while queue or pending:
                     if not queue:
                         queue.append(pending.pop(min(pending)))
@@ -352,9 +410,38 @@ def analyze(root, cdb, sources, timeout, *, inspect=None, declaration_sources=No
                             if header := pending.pop(link.get('target'), None):
                                 queue.append(header)
                     if inspect is not None and not errors:
-                        def lookup(method, position):
+                        command = selected[path]
+                        configuration = tuple(command['arguments'][:-1])
+
+                        def lookup(method, position, *, uri=None):
+                            if uri is not None and uri != doc['uri']:
+                                if method != 'hover':
+                                    raise AstError('only hover supports a different document')
+                                header = local_header(root, uri)
+                                if header is None:
+                                    return None
+                                try:
+                                    text = header.read_text(encoding='utf-8')
+                                except (OSError, UnicodeError):
+                                    return None
+                                set_probe_command(clangd, header, command)
+                                clangd.diagnostics.pop(uri, None)
+                                with open_document(clangd, header.as_uri(), text) as header_doc:
+                                    hover = clangd.call('textDocument/hover', {'textDocument': header_doc,
+                                                                              'position': position})
+                                    diagnostics = clangd.diagnostics.get(uri)
+                                    if diagnostics is None or any(d.get('severity') == 1 for d in diagnostics):
+                                        return None
+                                    return hover
                             if method == 'documentLink':
                                 return links
+                            if method == 'configuration':
+                                return configuration
+                            if method == 'scalarSizes':
+                                if configuration not in scalar_cache:
+                                    scalar_cache[configuration] = scalar_sizes(
+                                        clangd, Path(scratch) / 'scalar-sizes.cc', command)
+                                return dict(scalar_cache[configuration])
                             if method not in ('definition', 'hover', 'symbolInfo', 'documentSymbol', 'declaration'):
                                 raise AstError(f'unsupported document lookup: {method!r}')
                             return clangd.call(f'textDocument/{method}', {'textDocument': doc, 'position': position})
