@@ -482,9 +482,24 @@ def check_modules(path: Path, allowed: bool, removal_roots: tuple[Path, Path]) -
         if (store / "worktrees").exists() or (store / "index.lock").exists():
             raise Stop(f"子模块 {sub} 有关联工作树或锁")
         check_clean_tree(sub)
-        # 只相信此次从 origin 读到且本地可解析的分支 tip，不能用过期的跟踪引用证明已推送。
+        # 仅刷新并修剪 origin 分支跟踪引用，禁用递归与 tag 修剪，避免预览期删除本地标签或提前触碰嵌套子模块；
+        # 再以实时 ls-remote 与本地 refs/remotes/origin 交集为已推送证据，用 --all --reflog 兜住全部本地引用与 reflog。
         check_origin(sub, removal_roots)
-        remote = git(sub, "ls-remote", "--heads", "origin")
+        try:
+            git(
+                sub,
+                "-c", "fetch.recurseSubmodules=false",
+                "-c", "fetch.pruneTags=false",
+                "-c", "remote.origin.pruneTags=false",
+                "fetch", "--prune", "--no-tags", "--no-recurse-submodules", "--refmap=", "-q",
+                "origin", "+refs/heads/*:refs/remotes/origin/*",
+            )
+        except Stop as exc:
+            raise Stop(f"子模块 {sub} 刷新远端失败：{exc}") from exc
+        try:
+            remote = git(sub, "ls-remote", "--heads", "origin")
+        except Stop as exc:
+            raise Stop(f"子模块 {sub} 查询远端失败：{exc}") from exc
         tips = {line.split("\t")[0] for line in remote.splitlines()}
         local = set(git(sub, "for-each-ref", "--format=%(objectname)", "refs/remotes/origin").split())
         published = tips & local

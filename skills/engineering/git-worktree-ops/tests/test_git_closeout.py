@@ -686,6 +686,238 @@ class CloseoutCase(unittest.TestCase):
         self.assertEqual(self.remote_ref("feat/x"), self.head)
         self.assertTrue(any(str(self.wt) in h for h in rep["held"]), rep)
 
+    def test_clean_opt_in_removes_submodule_when_origin_advanced_beyond_stale_remote_ref(self):
+        self.add_merged_submodule()
+        seed = self.tmp / "dep-seed"
+        sub = self.wt / "dep"
+        (seed / "dep.txt").write_text("dependency v2\n")
+        git(seed, "commit", "-am", "advance remote main")
+        git(seed, "push", "-q", "origin", "main")
+        self.assertNotEqual(
+            git(sub, "rev-parse", "refs/remotes/origin/main"),
+            git(seed, "rev-parse", "origin/main"),
+        )
+
+        preview = self.clean("--allow-submodules")
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        pre_rep = json.loads(preview.stdout)[0]
+        self.assertEqual(pre_rep["held"], [], pre_rep)
+        self.assertTrue(any("将删除" in a and str(self.wt) in a for a in pre_rep["actions"]), pre_rep)
+
+        proc = self.clean("--allow-submodules", "--apply")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rep = json.loads(proc.stdout)[0]
+        self.assertEqual(rep["held"], [], rep)
+        self.assertFalse(self.wt.exists())
+        self.assertFalse(self.branch_exists("feat/x"))
+
+    def test_clean_opt_in_removes_submodule_when_deleted_remote_branch_ref_was_squash_merged(self):
+        self.add_merged_submodule()
+        seed = self.tmp / "dep-seed"
+        sub = self.wt / "dep"
+        git(seed, "checkout", "-qb", "feat/stale")
+        (seed / "stale.txt").write_text("stale branch work\n")
+        git(seed, "add", "stale.txt")
+        git(seed, "commit", "-qm", "stale branch commit")
+        git(seed, "push", "-q", "origin", "feat/stale")
+        git(sub, "fetch", "-q", "origin")
+        self.assertTrue(git(sub, "show-ref", "refs/remotes/origin/feat/stale"))
+
+        git(seed, "checkout", "-q", "main")
+        (seed / "stale.txt").write_text("stale branch work\n")
+        git(seed, "add", "stale.txt")
+        git(seed, "commit", "-qm", "squash feat/stale")
+        git(seed, "push", "-q", "origin", "main")
+        git(seed, "push", "-q", "origin", "--delete", "feat/stale")
+
+        proc = self.clean("--allow-submodules", "--apply")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rep = json.loads(proc.stdout)[0]
+        self.assertEqual(rep["held"], [], rep)
+        self.assertFalse(self.wt.exists())
+        self.assertFalse(self.branch_exists("feat/x"))
+
+    def test_clean_opt_in_holds_submodule_with_detached_unpushed_reflog_commit(self):
+        self.add_merged_submodule()
+        sub = self.wt / "dep"
+        orig_head = git(sub, "rev-parse", "HEAD")
+        git(sub, "checkout", "-q", "--detach", orig_head)
+        self.assertNotEqual(
+            subprocess.run(["git", "symbolic-ref", "-q", "HEAD"], cwd=sub, env=GIT_ENV, check=False).returncode,
+            0,
+        )
+        (sub / "wip.txt").write_text("unpushed wip\n")
+        git(sub, "add", "wip.txt")
+        git(sub, "commit", "-qm", "detached unpushed wip")
+        wip_sha = git(sub, "rev-parse", "HEAD")
+        git(sub, "checkout", "-q", "--detach", orig_head)
+        self.assertEqual(git(sub, "branch", "--contains", wip_sha), "")
+        self.assertEqual(git(sub, "tag", "--contains", wip_sha), "")
+        self.assertEqual(git(sub, "status", "--porcelain", "--ignored"), "")
+
+        proc = self.clean("--allow-submodules", "--apply")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rep = json.loads(proc.stdout)[0]
+        self.assertTrue(
+            any(str(sub) in h and "有未保全提交或无法证明已推送" in h for h in rep["held"]),
+            rep,
+        )
+        self.assertTrue(self.wt.exists())
+        self.assertTrue(self.branch_exists("feat/x"))
+        self.assertEqual(self.remote_ref("feat/x"), self.head)
+        self.assertEqual(git(sub, "cat-file", "-t", wip_sha), "commit")
+
+    def test_clean_opt_in_holds_submodule_with_special_ref_without_reflog(self):
+        self.add_merged_submodule()
+        sub = self.wt / "dep"
+        orig_head = git(sub, "rev-parse", "HEAD")
+        git(sub, "checkout", "-q", "--detach", orig_head)
+        (sub / "archive.txt").write_text("archived work\n")
+        git(sub, "add", "archive.txt")
+        git(sub, "commit", "-qm", "special ref commit")
+        archived_sha = git(sub, "rev-parse", "HEAD")
+        git(sub, "update-ref", "refs/archive/save", archived_sha)
+        git(sub, "checkout", "-q", "main")
+        git(sub, "reflog", "expire", "--expire=now", "--all")
+        self.assertEqual(git(sub, "status", "--porcelain", "--ignored"), "")
+
+        proc = self.clean("--allow-submodules", "--apply")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rep = json.loads(proc.stdout)[0]
+        self.assertTrue(
+            any(str(sub) in h and "有未保全提交或无法证明已推送" in h for h in rep["held"]),
+            rep,
+        )
+        self.assertTrue(self.wt.exists())
+        self.assertTrue(self.branch_exists("feat/x"))
+        self.assertEqual(self.remote_ref("feat/x"), self.head)
+
+    def test_clean_opt_in_holds_submodule_with_stash_without_reflog(self):
+        self.add_merged_submodule()
+        sub = self.wt / "dep"
+        (sub / "dep.txt").write_text("stashed dirty change\n")
+        git(sub, "stash", "push", "-qm", "saved stash")
+        stash_sha = git(sub, "rev-parse", "refs/stash")
+        git(sub, "reflog", "expire", "--expire=now", "--all")
+        self.assertEqual(git(sub, "rev-parse", "refs/stash"), stash_sha)
+        self.assertEqual(git(sub, "status", "--porcelain", "--ignored"), "")
+
+        proc = self.clean("--allow-submodules", "--apply")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rep = json.loads(proc.stdout)[0]
+        self.assertTrue(
+            any(str(sub) in h and "有未保全提交或无法证明已推送" in h for h in rep["held"]),
+            rep,
+        )
+        self.assertTrue(self.wt.exists())
+        self.assertTrue(self.branch_exists("feat/x"))
+        self.assertEqual(self.remote_ref("feat/x"), self.head)
+
+    def test_clean_opt_in_preview_preserves_local_tag_and_holds_when_prune_tags_configured(self):
+        self.add_merged_submodule()
+        sub = self.wt / "dep"
+        orig_head = git(sub, "rev-parse", "HEAD")
+        git(sub, "checkout", "-q", "--detach", orig_head)
+        (sub / "tagged.txt").write_text("tagged local work\n")
+        git(sub, "add", "tagged.txt")
+        git(sub, "commit", "-qm", "local tagged commit")
+        tagged_sha = git(sub, "rev-parse", "HEAD")
+        git(sub, "tag", "local-only", tagged_sha)
+        git(sub, "tag", "main", tagged_sha)
+        git(sub, "checkout", "-q", "main")
+        git(sub, "reflog", "expire", "--expire=now", "--all")
+        git(sub, "config", "fetch.pruneTags", "true")
+        git(sub, "config", "remote.origin.pruneTags", "true")
+        git(sub, "config", "--replace-all", "remote.origin.fetch", "+refs/tags/*:refs/tags/*")
+        git(sub, "config", "--add", "remote.origin.fetch", "+refs/heads/*:refs/tags/*")
+
+        for args in (("--allow-submodules",), ("--allow-submodules", "--apply")):
+            with self.subTest(args=args):
+                proc = self.clean(*args)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                rep = json.loads(proc.stdout)[0]
+                self.assertEqual(git(sub, "show-ref", "--verify", "--hash", "refs/tags/local-only"), tagged_sha)
+                self.assertEqual(git(sub, "show-ref", "--verify", "--hash", "refs/tags/main"), tagged_sha)
+                self.assertTrue(
+                    any(str(sub) in h and "有未保全提交或无法证明已推送" in h for h in rep["held"]),
+                    rep,
+                )
+                self.assertTrue(self.wt.exists())
+                self.assertTrue(self.branch_exists("feat/x"))
+                self.assertEqual(self.remote_ref("feat/x"), self.head)
+
+    def test_clean_opt_in_holds_and_attributes_submodule_when_fetch_fails(self):
+        self.add_merged_submodule()
+        sub = self.wt / "dep"
+        git(sub, "config", "remote.origin.uploadpack", "false")
+
+        proc = self.clean("--allow-submodules", "--apply")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rep = json.loads(proc.stdout)[0]
+        self.assertTrue(
+            any(str(sub) in h and "刷新远端失败" in h for h in rep["held"]),
+            rep,
+        )
+        self.assertTrue(self.wt.exists())
+        self.assertTrue(self.branch_exists("feat/x"))
+        self.assertEqual(self.remote_ref("feat/x"), self.head)
+
+    def test_clean_opt_in_does_not_recurse_fetch_into_nested_submodule_before_origin_check(self):
+        remote = self.tmp / "dep.git"
+        seed = self.tmp / "dep-seed"
+        git(self.tmp, "init", "-q", "--bare", "-b", "main", str(remote))
+        git(self.tmp, "clone", "-q", str(remote), str(seed))
+        (seed / "dep.txt").write_text("dependency\n")
+        git(seed, "add", "dep.txt")
+        git(seed, "commit", "-qm", "init dependency")
+        git(seed, "push", "-q", "origin", "main")
+
+        sub = self.wt / "dep"
+        git(self.wt, "clone", "-q", str(remote), str(sub))
+        nested_origin = sub / ".git" / "nested-origin.git"
+        nested_seed = self.tmp / "nested-seed"
+        git(self.tmp, "init", "-q", "--bare", "-b", "main", str(nested_origin))
+        git(self.tmp, "clone", "-q", str(nested_origin), str(nested_seed))
+        (nested_seed / "n.txt").write_text("nested\n")
+        git(nested_seed, "add", "n.txt")
+        git(nested_seed, "commit", "-qm", "init nested")
+        git(nested_seed, "push", "-q", "origin", "main")
+
+        nested = sub / "nested"
+        git(sub, "clone", "-q", str(nested_origin), str(nested))
+        git(sub, "submodule", "add", "-q", str(nested_origin), "nested")
+        git(sub, "commit", "-qm", "add nested submodule")
+        git(sub, "push", "-q", "origin", "main")
+        git(sub, "config", "fetch.recurseSubmodules", "true")
+
+        git(nested_seed, "checkout", "-qb", "marker")
+        (nested_seed / "m.txt").write_text("marker\n")
+        git(nested_seed, "add", "m.txt")
+        git(nested_seed, "commit", "-qm", "marker branch")
+        git(nested_seed, "push", "-q", "origin", "marker")
+
+        git(self.wt, "submodule", "add", "-q", str(remote), "dep")
+        git(self.wt, "commit", "-qm", "add dependency with nested submodule")
+        self.head = git(self.wt, "rev-parse", "HEAD")
+        self.merge_feat_to_remote_main()
+        self.assertEqual(
+            subprocess.run(
+                ["git", "show-ref", "refs/remotes/origin/marker"], cwd=nested, env=GIT_ENV, check=False
+            ).returncode,
+            1,
+        )
+
+        proc = self.clean("--allow-submodules")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rep = json.loads(proc.stdout)[0]
+        self.assertTrue(any("子模块本地 origin 不是独立备份" in h for h in rep["held"]), rep)
+        self.assertEqual(
+            subprocess.run(
+                ["git", "show-ref", "refs/remotes/origin/marker"], cwd=nested, env=GIT_ENV, check=False
+            ).returncode,
+            1,
+        )
+
     def test_clean_task_only_removes_requested_merged_branch_and_worktree(self):
         self.merge_feat_to_remote_main()
         side_wt = self.tmp / "wt-side"
