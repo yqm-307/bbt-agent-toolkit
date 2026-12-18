@@ -9,6 +9,7 @@ import re
 import selectors
 import shlex
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -101,6 +102,7 @@ IGNORED = re.compile(
 # never forwarded, so a syntax-only run cannot produce file side effects.
 PAIRED_IGNORED = frozenset({'-o', '-MF', '-MT', '-MQ'})
 
+INCLUDE_FLAGS = ('-I', '-isystem', '-iquote')
 SOURCE_LANGUAGES = frozenset({'c', 'c++', 'c-header', 'c++-header'})
 
 
@@ -111,11 +113,16 @@ def rebuild_args(directory, path, args):
     source_count = 0
     args = iter(args)
     for arg in args:
-        if arg in ('-I', '-isystem', '-iquote') or (arg.startswith('-I') and len(arg) > 2):
-            flag, value = (arg, next(args, '')) if arg in ('-I', '-isystem', '-iquote') else ('-I', arg[2:])
+        if arg.startswith(INCLUDE_FLAGS):
+            if arg in INCLUDE_FLAGS:
+                flag, value = arg, next(args, '')
+            else:
+                flag = next(flag for flag in INCLUDE_FLAGS if arg.startswith(flag))
+                value = arg[len(flag):]
             if not value or value.startswith(('-', '@')):
                 raise AstError(f'invalid include directory {arg!r}')
-            safe.extend((flag, str((directory / value).resolve())))
+            # A missing component before '..' must still prevent include lookup.
+            safe.extend((flag, os.path.join(directory, value)))
         elif arg == '-x':
             value = next(args, '')
             if value not in SOURCE_LANGUAGES:
@@ -306,13 +313,41 @@ def set_probe_command(clangd, path, command):
 
 
 def local_header(root, uri):
-    parts = urlsplit(uri)
-    if parts.scheme != 'file' or parts.netloc or parts.query or parts.fragment:
+    # Unlike explicit declaration probes, hover only opens headers under --root.
+    try:
+        parts = urlsplit(uri)
+        if parts.scheme != 'file' or parts.netloc or parts.query or parts.fragment:
+            return None
+        path = Path(unquote(parts.path, errors='strict'))
+        if (path.is_relative_to(root) and '..' not in path.parts and '\x00' not in str(path)
+                and path.suffix in {'.h', '.hh', '.hpp', '.hxx', '.inc', '.inl', '.ipp'}):
+            return path
+    except ValueError:
         return None
-    path = Path(unquote(parts.path))
-    if (path.is_relative_to(root) and path.suffix in {'.h', '.hh', '.hpp', '.hxx', '.inc', '.inl', '.ipp'}
-            and path.resolve() == path and path.is_file()):
-        return path
+    return None
+
+
+def read_hover_header(path):
+    # Enforce the no-symlink boundary at open time, including every ancestor.
+    if os.open not in os.supports_dir_fd or not all(hasattr(os, flag) for flag in ('O_DIRECTORY', 'O_NOFOLLOW')):
+        return None
+    directory_flags = getattr(os, 'O_PATH', os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW
+    directory = os.open(path.anchor, directory_flags)
+    try:
+        for part in path.parts[1:-1]:
+            child = os.open(part, directory_flags, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        fd = os.open(path.name, flags, dir_fd=directory)
+        try:
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                with open(fd, encoding='utf-8', closefd=False) as source:
+                    return source.read()
+        finally:
+            os.close(fd)
+    finally:
+        os.close(directory)
     return None
 
 
@@ -364,7 +399,8 @@ def analyze(root, cdb, sources, timeout, *, inspect=None, declaration_sources=No
             if args[-2:] != ('-x', 'c++'):
                 skipped[relative] = 'no common C++ configuration for declaration probe'
                 continue
-            header = str(root / relative)
+            header_path = Path(relative) if Path(relative).is_absolute() else (root / relative)
+            header = str(header_path)
             selected[relative] = {'directory': str(root), 'file': header, 'arguments': [*args, header]}
             headers.add(relative)
         sources = sources | declaration_sources
@@ -386,17 +422,22 @@ def analyze(root, cdb, sources, timeout, *, inspect=None, declaration_sources=No
                 clangd.call('initialize', {'rootUri': root.as_uri(),
                                            'capabilities': {'textDocument': {'documentSymbol': symbols}}})
                 clangd.send('initialized', {})
-                # Schedule each declaration AST once. Layout hover probes are
-                # separate and use the configuration of their requesting TU.
-                pending = {(root / p).as_uri(): p for p in headers}
-                queue = deque(sorted(selected.keys() - headers))
+                # Coalesce declaration paths by URI without losing the spelling each plugin requested.
+                # Follow include links first; remaining declarations get standalone probes.
+                # Layout hover probes instead use the requesting TU's flags.
+                pending = {}
+                for path in sorted(headers):
+                    pending.setdefault(Path(selected[path]['file']).as_uri(), []).append(path)
+                queue = deque([p] for p in sorted(selected.keys() - headers))
                 scalar_cache = {}
                 while queue or pending:
                     if not queue:
                         queue.append(pending.pop(min(pending)))
-                    path = queue.popleft()
-                    uri = (root / path).as_uri()
+                    paths = queue.popleft()
+                    path = paths[0]
+                    uri = Path(selected[path]['file']).as_uri()
                     doc = {'uri': uri}
+                    clangd.diagnostics.pop(uri, None)
                     clangd.send('textDocument/didOpen', {'textDocument': dict(doc, languageId='cpp', version=1,
                                                                              text=sources[path])})
                     metric = 'header_ast' if path in headers else 'tu_ast'
@@ -421,15 +462,18 @@ def analyze(root, cdb, sources, timeout, *, inspect=None, declaration_sources=No
                                 if header is None:
                                     return None
                                 try:
-                                    text = header.read_text(encoding='utf-8')
+                                    text = read_hover_header(header)
                                 except (OSError, UnicodeError):
                                     return None
+                                if text is None:
+                                    return None
                                 set_probe_command(clangd, header, command)
-                                clangd.diagnostics.pop(uri, None)
-                                with open_document(clangd, header.as_uri(), text) as header_doc:
+                                header_uri = header.as_uri()
+                                clangd.diagnostics.pop(header_uri, None)
+                                with open_document(clangd, header_uri, text) as header_doc:
                                     hover = clangd.call('textDocument/hover', {'textDocument': header_doc,
                                                                               'position': position})
-                                    diagnostics = clangd.diagnostics.get(uri)
+                                    diagnostics = clangd.diagnostics.get(header_uri)
                                     if diagnostics is None or any(d.get('severity') == 1 for d in diagnostics):
                                         return None
                                     return hover
@@ -446,8 +490,10 @@ def analyze(root, cdb, sources, timeout, *, inspect=None, declaration_sources=No
                                 raise AstError(f'unsupported document lookup: {method!r}')
                             return clangd.call(f'textDocument/{method}', {'textDocument': doc, 'position': position})
 
-                        inspect(path, tree, lookup)
-                    yield path, tree, errors, links
+                        for requested_path in paths:
+                            inspect(requested_path, tree, lookup)
+                    for requested_path in paths:
+                        yield requested_path, tree, errors, links
                     clangd.send('textDocument/didClose', {'textDocument': doc})
                 clangd.call('shutdown', None)
                 clangd.send('exit', None)

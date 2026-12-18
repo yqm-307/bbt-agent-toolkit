@@ -33,6 +33,11 @@ class StackObjects(unittest.TestCase):
         self.assertEqual(report['exit'], p.returncode, report)
         return p.returncode, report
 
+    def assert_zero_stack_coverage(self, report):
+        self.assertEqual(report['stack_coverage'], dict(
+            scanned_tus=0, target_tus=0, known_layout_objects=0, unknown_layout_objects=0,
+            missing_compile_commands=0, missing_command_files=[]))
+
     def test_thresholds_and_exclusions(self):
         self.write({'a.cc': '''#include <array>
 #include <memory>
@@ -189,6 +194,7 @@ void a(int n) {
                 status, report = self.check(*checks)
                 self.assertEqual(status, 0, report)
                 self.assertEqual(report['gaps'], [])
+                self.assertEqual({f['key'] for f in report['findings']}, {'design.dynamic-stack-allocation'})
                 self.assertCountEqual([
                     (f['id'], f['file'], f['line'], f['severity'], f['facts']['allocation'])
                     for f in report['findings']
@@ -283,14 +289,86 @@ void a() { Buf<500> unknown; }
                 self.assertIn(f'{file}:1: incomplete [S07] {code}', text)
                 self.assertIn('fixture context failure', text)
 
+    def test_invalid_preselection_arguments_route_input_gaps_without_loading_plugin(self):
+        self.write({'a.cc': 'void a() {}\n'}, {'a.cc': []})
+        installed = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        marker = installed / 'imported'
+        payload = ("from pathlib import Path\nfrom design import Check\n"
+                   f"Path({str(marker)!r}).touch()\n"
+                   "API = 1\nVERSION = '1'\nCONTRACT = 'none'\n"
+                   "def run(ctx, result): pass\n"
+                   "CHECKS = [Check('X01', 'fixture-check', 'clue', run)]\n").encode()
+        (installed / 'plugin.py').write_bytes(payload)
+        manifest = installed / 'plugin.json'
+        manifest.write_text(json.dumps(dict(package='fixture', version='1', api=1, contract='none',
+                                           headers={}, sha256=hashlib.sha256(payload).hexdigest())))
+
+        requests = (
+            (('S01',), ['S01'], ('S07',)),
+            (('S03',), ['S03'], ('S07',)),
+            (('design.large-auto-object',), ['S01'], ('S07',)),
+            (('large-auto-object',), ['S01'], ('S07',)),
+            (('design.dynamic-stack-allocation',), ['S03'], ('S07',)),
+            (('dynamic-stack-allocation',), ['S03'], ('S07',)),
+            (('S01', 'S03'), ['S01', 'S03'], ('S07',)),
+            (('S01', 'B01'), ['B01', 'S01'], ('INPUT', 'S07')),
+            (('S01', 'X01'), ['S01'], ('INPUT', 'S07')),
+            (('B01',), ['B01'], ('INPUT',)),
+            (('X01',), [], ('INPUT',)),
+            ((), [], ('INPUT',)),
+        )
+        for invalid_args, reason in (
+            (('--header-root', 'fixture=relative'), '--header-root'),
+            (('--dep-root', 'relative'), '--dep-root'),
+            (('--timeout', '0'), '--timeout'),
+            (('--timeout', 'invalid'), '--timeout'),
+            (('--root', str(self.root / 'a.cc')), 'use a source directory'),
+            (('--timeout', 'bad', '--timeout', '12'), '--timeout'),
+            (('--timeout', '0', '--timeout', '12'), '--timeout'),
+            (('--timeout', '12', '--timeout', 'bad'), '--timeout'),
+        ):
+            for requested, checks, gap_ids in requests:
+                with self.subTest(invalid_args=invalid_args, requested=requested):
+                    args = [arg for name in requested for arg in ('--check', name)]
+                    status, report = self.check('--plugin', str(manifest), *invalid_args, *args)
+                    self.assertEqual(status, 2, report)
+                    self.assertFalse(marker.exists(), 'plugin was imported before input validation')
+                    self.assertCountEqual([(g['id'], g['code']) for g in report['gaps']],
+                                          [(gap_id, 'INPUT') for gap_id in gap_ids])
+                    for gap in report['gaps']:
+                        self.assertIn(reason, gap['reason'])
+                    self.assertEqual(report['checks'], checks)
+                    self.assertEqual(report['packages'], [])
+                    if 'S07' in gap_ids:
+                        self.assert_zero_stack_coverage(report)
+                    else:
+                        self.assertNotIn('stack_coverage', report)
+
+        status, report = self.check('--plugin', str(manifest), '--check', 'S01', '--check', 'X01',
+                                    '--timeout', '5', '--timeout', '12')
+        self.assertEqual(status, 0, report)
+        self.assertEqual(report['checks'], ['S01', 'X01'])
+        self.assertEqual(report['gaps'], [])
+        self.assertEqual(report['parsed'], ['a.cc'])
+        self.assertTrue(marker.exists(), 'valid arguments did not load the fixture plugin')
+
     def test_invalid_option(self):
         self.write({'a.cc': 'void a() {}\n'}, {'a.cc': []})
-        for args in (('S01.warn_bytes=0',), ('S01.warn_bytes=-1',), ('S01.warn_bytes=2.3',),
-                     ('S01warn_bytes=3',), ('S01.warn_bytes=2','S01.warn_bytes=3'),
-                     ('S01.warn_byte=256',), ('S01.warn_bytes=513', 'S01.regular_bytes=512')):
+        for args, code in (
+            (('S01.warn_bytes=0',), 'INPUT'),
+            (('S01.warn_bytes=-1',), 'INPUT'),
+            (('S01.warn_bytes=2.3',), 'INPUT'),
+            (('S01warn_bytes=3',), 'INPUT'),
+            (('S01.warn_bytes=2', 'S01.warn_bytes=3'), 'INPUT'),
+            (('S01.warn_byte=256',), 'S01_OPTIONS'),
+            (('S01.warn_bytes=513', 'S01.regular_bytes=512'), 'S01_OPTIONS'),
+        ):
             with self.subTest(args=args):
-                status, r = self.check('--check','S01', *(a for value in args for a in ('--option',value)))
-                self.assertEqual(status, 2, r)
+                status, report = self.check('--check', 'S01', *(a for value in args for a in ('--option', value)))
+                self.assertEqual(status, 2, report)
+                self.assertEqual([(g['id'], g['code']) for g in report['gaps']], [('S07', code)])
+                self.assertEqual(report['checks'], ['S01'])
+                self.assert_zero_stack_coverage(report)
 
     def test_equal_thresholds_are_allowed(self):
         self.write({'a.cc': 'void f() { char boundary[512]; }\n'}, {'a.cc': []})

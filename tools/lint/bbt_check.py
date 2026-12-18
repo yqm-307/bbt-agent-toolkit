@@ -15,7 +15,7 @@ from types import MappingProxyType
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE / 'core'), str(HERE)]
 
-from check_packages import ast_input_gap, invoke, select
+from check_packages import ast_input_gap, builtin_requests, invoke, select
 from check_report import Report
 from design import Result
 from design_ast import analyze
@@ -23,6 +23,23 @@ from rules.stack_objects import STACK_CHECKS, s01_cutoffs
 
 
 SUFFIXES = {'.cc', '.cpp', '.cxx', '.C', '.c++'}
+
+
+def parse_header_roots(values):
+    roots = {}
+    for value in values:
+        package, _, directory = value.partition('=')
+        if not package.strip() or not directory:
+            raise ValueError(f'expected --header-root PACKAGE=DIR, got {value!r}')
+        if package in roots:
+            raise ValueError(f'duplicate --header-root for package {package!r}')
+        path = Path(directory)
+        if (not path.is_absolute() or not path.is_dir() or path.resolve(strict=True) != path
+                or HERE.is_relative_to(path)):
+            raise ValueError(f'--header-root {value!r} requires an existing canonical absolute directory '
+                             'without symlinks that does not contain the tool installation')
+        roots[package] = path
+    return roots
 
 
 def inputs(root, selected, gap):
@@ -78,10 +95,48 @@ def freeze(value):
     raise ValueError(f'unsupported context value: {type(value).__name__}')
 
 
+def parse_dep_roots(values, root):
+    roots = []
+    seen = set()
+    for value in values:
+        path = Path(value)
+        if (not value or not path.is_absolute() or not path.is_dir() or path.resolve(strict=True) != path
+                or HERE.is_relative_to(path) or path == root):
+            raise ValueError(f'--dep-root {value!r} requires an existing canonical absolute directory '
+                             'without symlinks distinct from --root and outside the tool installation')
+        if path in seen:
+            raise ValueError(f'duplicate --dep-root {value!r}')
+        seen.add(path)
+        roots.append(path)
+    return tuple(roots)
+
+
+def _resolve_declaration_header(root, dep_roots, path):
+    if not isinstance(path, str) or not path or '\x00' in path:
+        raise ValueError(f'invalid declaration header: {path!r}')
+    candidate = Path(path)
+    if candidate.is_absolute():
+        file = candidate
+        if (not any(file.is_relative_to(dep_root) for dep_root in dep_roots)
+                or file.is_relative_to(HERE)):
+            raise ValueError(f'invalid declaration header outside --dep-root: {path}')
+    else:
+        file = root / path
+        if not file.is_relative_to(root) or file.relative_to(root).as_posix() != path:
+            raise ValueError(f'invalid declaration header: {path}')
+    if file.resolve() != file or file.suffix not in {'.h', '.hh', '.hpp', '.hxx'} or not file.is_file():
+        raise ValueError(f'invalid declaration header: {path}')
+    return file
+
+
 class Context:
     """One package's analysis state. The source text and ASTs are shared, not re-parsed."""
-    def __init__(self, root, cdb, sources, trees, lang, checks, options, shared, exports_requested):
+    def __init__(self, root, cdb, sources, trees, lang, checks, options, shared, exports_requested, *,
+                 header_root, pinned_headers, dep_roots):
         self.root, self.cdb, self.lang = root, cdb, lang
+        self._header_root = header_root
+        self._pinned_headers = MappingProxyType(pinned_headers)
+        self._dep_roots = tuple(dep_roots)
         self.sources = MappingProxyType(sources)
         self.checks = frozenset(c.source_ref for c in checks)
         self.options = options
@@ -89,7 +144,7 @@ class Context:
         self.exports_requested = exports_requested
         self.state = {}
         self.partial = set()
-        self.declarations = set()
+        self.declarations: set[str] | frozenset[str] = set()
         self._trees = trees
         self._exports = None
 
@@ -100,12 +155,24 @@ class Context:
             raise ValueError(f'duplicate shared context key: {key}')
         self._exports[key] = freeze(value)
 
+    @property
+    def header_root(self):
+        return self._header_root
+
+    @property
+    def pinned_headers(self):
+        return self._pinned_headers
+
+    @property
+    def dep_roots(self):
+        return self._dep_roots
+
     def ast(self, result, code='NO_AST'):
         # The driver reports missing input once per TU, also for checks not calling ast().
         return tuple(self._trees)
 
 
-def run_checks(args, root, sources, packages, report, missing_commands):
+def run_checks(args, root, sources, packages, report, missing_commands, dep_roots):
     cdb = args.cdb.resolve() if args.cdb else root / 'compile_commands.json'
     report.data['cdb'] = str(cdb)
     input_gap = ast_input_gap(report)
@@ -116,7 +183,7 @@ def run_checks(args, root, sources, packages, report, missing_commands):
         return
 
     trees, active, headers, shared = [], {}, {}, {}
-    uses_shared = any(check.uses_shared for _, _, checks in packages for check in checks)
+    uses_shared = any(check.uses_shared for _, _, checks, _, _ in packages for check in checks)
     stack = STACK_CHECKS.intersection(report.data['checks'])
 
     def package_gap(name, module, checks, code, reason, path='.'):
@@ -124,19 +191,16 @@ def run_checks(args, root, sources, packages, report, missing_commands):
                                    or hasattr(module, 'publish_context'))
         report.gap(code, reason, path, rule='S07' if affects_stack else name)
 
-    for pin, module, checks in packages:
-        ctx = Context(root, cdb, sources, trees, args.lang, checks, args.options, shared, uses_shared)
+    for pin, module, checks, header_root, pinned_headers in packages:
+        ctx = Context(root, cdb, sources, trees, args.lang, checks, args.options, shared, uses_shared,
+                      header_root=header_root, pinned_headers=pinned_headers, dep_roots=dep_roots)
         name = pin['package']
         if hasattr(module, 'prepare'):
             try:
                 invoke(module.prepare, ctx)
                 ctx.declarations = frozenset(ctx.declarations)
                 for path in sorted(ctx.declarations):
-                    file = root / path
-                    if (not isinstance(path, str) or not file.is_relative_to(root)
-                            or file.relative_to(root).as_posix() != path or file.resolve() != file
-                            or file.suffix not in {'.h', '.hh', '.hpp', '.hxx'} or not file.is_file()):
-                        raise ValueError(f'invalid declaration header: {path}')
+                    file = _resolve_declaration_header(root, dep_roots, path)
                     if path not in headers:
                         headers[path] = file.read_text(encoding='utf-8')
                 ctx.sources = MappingProxyType(sources | {p: headers[p] for p in ctx.declarations})
@@ -219,20 +283,37 @@ def parse_options(values):
     return MappingProxyType(options)
 
 
+def parse_timeout(values):
+    timeout = 12
+    for value in values:
+        try:
+            timeout = int(value)
+        except ValueError as error:
+            raise ValueError(f'--timeout requires an integer, got {value!r}') from error
+        if timeout <= 0:
+            raise ValueError('--timeout must be positive')
+    return timeout
+
+
 def main():
     parser = argparse.ArgumentParser(prog='bbt-check', allow_abbrev=False)
     parser.add_argument('--root', required=True, type=Path, help='target source directory')
     parser.add_argument('--cdb', type=Path, help='default: ROOT/compile_commands.json')
     parser.add_argument('--tu', action='append', help='relative C++ file; repeat to limit scope')
     parser.add_argument('--plugin', type=Path, action='append', default=[], help='absolute trusted manifest; repeatable')
+    parser.add_argument('--header-root', metavar='PACKAGE=DIR', action='append', default=[],
+                        help='canonical absolute directory of pinned contract headers; repeatable')
+    parser.add_argument('--dep-root', metavar='DIR', action='append', default=[],
+                        help='canonical absolute directory of dependency headers to inspect for declarations; repeatable')
     parser.add_argument('--check', action='append', help='rule ID, key or slug; repeatable, excludes opt-in rules by default')
     parser.add_argument('--option', action='append', default=[], metavar='RULE.KEY=INT', help='positive integer rule option')
     parser.add_argument('--lang', choices=['en', 'zh'], default='en')
     parser.add_argument('--format', choices=['diagnostic', 'json'], default='diagnostic')
     parser.add_argument('--advisory', action='store_true', help='downgrade violations, never missing inputs')
-    parser.add_argument('--timeout', type=int, default=12, help='seconds to wait for each clangd response or exit')
+    parser.add_argument('--timeout', action='append', default=[], help='seconds to wait for each clangd response or exit')
     args = parser.parse_args()
     report = Report(args.lang, args.advisory)
+    report.data['checks'], unmatched = builtin_requests(args.check)
     sources = {}
     missing_commands = set()
     with redirect_stdout(sys.stderr):
@@ -240,10 +321,12 @@ def main():
             root = args.root.resolve(strict=True)
             if not root.is_dir() or HERE.is_relative_to(root):
                 raise ValueError('use a source directory that does not contain the tool installation')
-            if args.timeout <= 0:
-                raise ValueError('--timeout must be positive')
+            args.timeout = parse_timeout(args.timeout)
+            header_roots = parse_header_roots(args.header_root)
+            dep_roots = parse_dep_roots(args.dep_root, root)
             args.options = parse_options(args.option)
-            packages = list(select(root, args.plugin, args.check, report))
+            packages = list(select(root, args.plugin, args.check, report, header_roots))
+            unmatched = False  # select() resolves requests against the full registry.
             try:
                 s01_cutoffs(args.options)
             except ValueError as error:
@@ -252,9 +335,9 @@ def main():
             else:
                 sources = load_sources(root, args.tu, report)
                 if sources and packages:
-                    run_checks(args, root, sources, packages, report, missing_commands)
+                    run_checks(args, root, sources, packages, report, missing_commands, dep_roots)
         except Exception as error:
-            ast_input_gap(report)('INPUT', repr(error))
+            ast_input_gap(report, unmatched=unmatched)('INPUT', repr(error))
     stack_coverage(report, missing_commands)
     return report.emit(args.format, sources)
 

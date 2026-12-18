@@ -52,7 +52,7 @@ class PluginCliTest(unittest.TestCase):
                 status='violation', body=None, api=1, version='1.0',
                 contract='demo-v1', directory=None, marker=None, inspect_body=None,
                 async_run=False, async_inspect=False, facts=None,
-                finding_contract='demo-v1', guidance=DEMO_GUIDANCE):
+                finding_contract='demo-v1', guidance=DEMO_GUIDANCE, prepare_body=None):
         directory = directory or self.work / 'installed' / package
         directory.mkdir(parents=True)
         if body is None:
@@ -73,11 +73,14 @@ class PluginCliTest(unittest.TestCase):
         inspect = (f'{inspect_def} inspect(ctx, path, tree, lookup):\n'
                    + indent(dedent(inspect_body).strip() + '\n', '    ')
                    if inspect_body is not None else '')
+        prepare = ('def prepare(ctx):\n' + indent(dedent(prepare_body).strip() + '\n', '    ')
+                   if prepare_body is not None else '')
         guide = f'def guide(zh):\n    return {guidance!r}\n' if guidance is not None else ''
         guide_arg = ', guidance=guide' if guide else ''
         script.write_text(
             prefix + 'from design import Check\n'
             f'API = {api!r}\nVERSION = {version!r}\nCONTRACT = {contract!r}\n'
+            + prepare +
             f'{run_def} run(ctx, result):\n' + indent(dedent(body).strip() + '\n', '    ')
             + inspect + guide
             + f'CHECKS = [Check({check_id!r}, {slug!r}, "contract", run{guide_arg})]\n',
@@ -101,7 +104,7 @@ class PluginCliTest(unittest.TestCase):
         path.write_text(json.dumps(manifest), encoding='utf-8')
 
     def invoke(self, expected, *, checks=(), plugins=(), advisory=False, cdb=None,
-               tus=(), output='json'):
+               tus=(), output='json', header_roots=(), dep_roots=()):
         command = [sys.executable, '-IB', str(CLI), '--root', str(self.root),
                    '--format', output, '--lang', 'zh']
         if cdb is not None:
@@ -114,6 +117,10 @@ class PluginCliTest(unittest.TestCase):
             command += ['--check', check]
         for plugin in plugins:
             command += ['--plugin', str(plugin)]
+        for header_root in header_roots:
+            command += ['--header-root', header_root]
+        for dep_root in dep_roots:
+            command += ['--dep-root', str(dep_root)]
         proc = subprocess.run(command, cwd=self.root, capture_output=True,
                               encoding='utf-8', timeout=30, check=False)
         detail = f'{command!r}\nstdout: {proc.stdout}\nstderr: {proc.stderr}'
@@ -205,6 +212,319 @@ class PluginCliTest(unittest.TestCase):
                 self.assertEqual(report['findings'], [])
             if state == 'changed':
                 self.header.unlink()
+
+    def test_api1_defaults_to_scan_root_and_exposes_read_only_pinned_bytes(self):
+        expected_bytes = b'#pragma once\r\n'
+        self.header.write_bytes(expected_bytes)
+        manifest = self.package(body=f'''
+            from collections.abc import Mapping
+
+            assert ctx.header_root == ctx.root, (ctx.header_root, ctx.root)
+            pinned = ctx.pinned_headers
+            assert isinstance(pinned, Mapping), type(pinned)
+            assert dict(pinned) == {{'api.hpp': {expected_bytes!r}}}, pinned
+            assert isinstance(pinned['api.hpp'], bytes), type(pinned['api.hpp'])
+            try:
+                pinned['api.hpp'] = b'changed'
+            except TypeError:
+                pass
+            else:
+                raise AssertionError('pinned_headers accepted assignment')
+            result.add('sample.cpp', 1, 'sample', '合成诊断', {{'fixture': 'demo'}},
+                       contract='demo-v1', status='violation')
+        ''')
+        report = self.invoke(1, checks=('X01',), plugins=(manifest,))
+        self.assert_demo_finding(report, severity='error', status='violation')
+        self.assertEqual([row['header_root'] for row in report['packages']
+                          if row['package'] == 'demo'], [str(self.root)], report)
+
+    def test_external_header_root_supplies_pinned_bytes_to_plugin(self):
+        dep_dir = self.work / 'deps'
+        dep_dir.mkdir()
+        relative = self.header.name
+        expected_bytes = b'#pragma once\r\nconstexpr int pinned_value() { return 1; }\r\n'
+        self.header.write_bytes(expected_bytes)
+        manifest = self.package(body=f'''
+            from pathlib import Path
+            assert ctx.header_root == Path({str(dep_dir)!r}), ctx.header_root
+            assert ctx.root == Path({str(self.root)!r}), ctx.root
+            pinned = ctx.pinned_headers[{relative!r}]
+            assert type(pinned) is bytes and pinned == {expected_bytes!r}, pinned
+            if 'pinned_value() - 1' in ctx.sources['sample.cpp']:
+                result.add('sample.cpp', 2, 'sample', '合成诊断',
+                           {{'fixture': 'demo'}}, contract='demo-v1', status='violation')
+        ''')
+        self.header.rename(dep_dir / relative)
+        self.assertFalse(self.header.exists())
+
+        for flags in (['-I', str(dep_dir)], [f'-isystem{dep_dir}']):
+            self.write_cdb(dict(self.command, arguments=[*self.command['arguments'], *flags]))
+            for expression, expected in (('pinned_value()', 0), ('pinned_value() - 1', 1)):
+                with self.subTest(flags=flags, expected=expected):
+                    self.source.write_text(f'#include <{relative}>\n'
+                                           f'int sample() {{ return {expression}; }}\n',
+                                           encoding='utf-8')
+                    report = self.invoke(expected, checks=('X01',), plugins=(manifest,),
+                                         header_roots=(f'demo={dep_dir}',))
+                    self.assertEqual(report['parsed'], ['sample.cpp'])
+                    self.assertEqual([row['header_root'] for row in report['packages']
+                                      if row['package'] == 'demo'], [str(dep_dir)], report)
+                    self.assertEqual([(row['id'], row['status']) for row in report['findings']],
+                                     [('X01', 'violation')] if expected else [], report)
+
+    def test_isystem_does_not_collapse_missing_directory_before_parent(self):
+        dep_dir = self.work / 'dep'
+        dep_dir.mkdir()
+        header = dep_dir / 'bbt_include_path_fixture.hpp'
+        header.write_text('constexpr int fixture_value = 1;\n', encoding='utf-8')
+        self.source.write_text('#include <bbt_include_path_fixture.hpp>\n'
+                               'int sample() { return fixture_value; }\n', encoding='utf-8')
+
+        self.write_cdb(dict(self.command, arguments=[*self.command['arguments'], f'-isystem{dep_dir}']))
+        report = self.invoke(0, checks=('B01',))
+        self.assertEqual(report['parsed'], ['sample.cpp'], report)
+
+        missing_path = self.work / 'missing' / '..' / dep_dir.name
+        self.write_cdb(dict(self.command, arguments=[*self.command['arguments'], f'-isystem{missing_path}']))
+        report = self.invoke(2, checks=('B01',))
+        self.assertEqual(report['parsed'], [], report)
+        self.assertTrue(any(gap['code'] == 'NO_AST' and gap['file'] == 'sample.cpp'
+                            and header.name in gap['reason'] and 'file not found' in gap['reason']
+                            for gap in report['gaps']), report)
+
+    def test_isystem_rejects_missing_or_option_like_values(self):
+        cases = (('-isystem',), ('-isystem', '-DTEST'), ('-isystem@foo',), ('-isystem-foo',))
+        for flags in cases:
+            with self.subTest(flags=flags):
+                self.write_cdb(dict(self.command, arguments=[*self.command['arguments'], *flags]))
+                report = self.invoke(2, checks=('B01',))
+                self.assertEqual(report['parsed'], [], report)
+                # The entry is rejected while sanitizing, before clangd ever launches.
+                self.assertEqual(report['metrics']['processes'], 0, report['metrics'])
+                self.assertTrue(any(gap['code'] == 'NO_AST' and gap['file'] == 'sample.cpp'
+                                    and 'invalid include directory' in gap['reason']
+                                    for gap in report['gaps']), report)
+
+    def test_external_header_drift_does_not_fall_back_to_scan_root(self):
+        marker = self.work / 'imported'
+        manifest = self.package(marker=marker)
+        dep_dir = self.work / 'deps'
+        dep_dir.mkdir()
+        external_header = dep_dir / self.header.name
+        external_header.write_bytes(b'#pragma once\nint changed();\n')
+        # Keep the matching header under --root: fallback would load and run X01.
+        report = self.invoke(2, checks=('X01',), plugins=(manifest,),
+                             header_roots=(f'demo={dep_dir}',))
+        self.assertTrue(any(gap['code'] == 'PLUGIN' and str(external_header) in gap['reason']
+                            for gap in report['gaps']), report)
+        self.assertEqual(report['findings'], [])
+        self.assertFalse(marker.exists(), 'plugin was imported despite external header drift')
+
+    def test_symlinked_external_header_root_or_header_is_rejected(self):
+        marker = self.work / 'imported'
+        manifest = self.package(marker=marker)
+        dep_dir = self.work / 'deps'
+        dep_dir.mkdir()
+        external_header = dep_dir / self.header.name
+        self.header.rename(external_header)
+        linked_dir = self.work / 'linked-deps'
+        linked_dir.symlink_to(dep_dir, target_is_directory=True)
+        dir_with_link = self.work / 'deps-with-link'
+        dir_with_link.mkdir()
+        target = dir_with_link / 'real.hpp'
+        target.write_bytes(external_header.read_bytes())
+        (dir_with_link / self.header.name).symlink_to(target)
+        for directory, token in ((linked_dir, linked_dir), (dir_with_link, self.header.name)):
+            with self.subTest(directory=directory):
+                report = self.invoke(2, checks=('X01',), plugins=(manifest,),
+                                     header_roots=(f'demo={directory}',))
+                self.assert_gap_mentions(report, token)
+                self.assertEqual(report['findings'], [])
+                self.assertFalse(marker.exists(), 'plugin was imported with a symlinked header path')
+
+    def test_external_manifest_rejects_noncanonical_header_paths(self):
+        marker = self.work / 'imported'
+        manifest = self.package(marker=marker)
+        dep_dir = self.work / 'deps'
+        real_dir = dep_dir / 'real'
+        real_dir.mkdir(parents=True)
+        external_header = real_dir / self.header.name
+        self.header.rename(external_header)
+        (dep_dir / 'linked').symlink_to(real_dir, target_is_directory=True)
+
+        # Every spelling reaches the correct bytes; the path itself must be rejected.
+        cases = ('real/../real/api.hpp', str(external_header), 'linked/api.hpp')
+        for relative in cases:
+            with self.subTest(header=relative):
+                self.update_manifest(manifest, headers={relative: self.digest(external_header)})
+                report = self.invoke(2, checks=('X01',), plugins=(manifest,),
+                                     header_roots=(f'demo={dep_dir}',))
+                self.assertTrue(any(gap['code'] == 'PLUGIN' and relative in gap['reason']
+                                    for gap in report['gaps']), report)
+                self.assertEqual(report['findings'], [], report)
+                self.assertFalse(marker.exists(), 'plugin was imported with an invalid header path')
+
+    def test_invalid_header_root_options_fail_closed(self):
+        manifest = self.package()
+        no_contract = self.package(package='uncontracted', check_id='X02', slug='uncontracted',
+                                   contract='none')
+        self.update_manifest(no_contract, contract='none', headers={})
+        dep_dir = self.work / 'deps'
+        dep_dir.mkdir()
+        (dep_dir / self.header.name).write_bytes(self.header.read_bytes())
+        valid = f'demo={dep_dir}'
+        cases = (
+            ('missing-equals', ('demo',), (manifest,)),
+            ('empty-package', (f'={dep_dir}',), (manifest,)),
+            ('empty-directory', ('demo=',), (manifest,)),
+            ('duplicate-package', (valid, valid), (manifest,)),
+            ('missing-directory', (f'demo={self.work / "missing"}',), (manifest,)),
+            ('relative-directory', ('demo=../deps',), (manifest,)),
+            ('parent-component', (f'demo={dep_dir / ".." / dep_dir.name}',), (manifest,)),
+            ('generic', (f'generic={dep_dir}',), ()),
+            ('no-contract', (f'uncontracted={dep_dir}',), (no_contract,)),
+            ('unloaded-package', (valid,), ()),
+        )
+        for case, header_roots, plugins in cases:
+            with self.subTest(case=case):
+                report = self.invoke(2, checks=('B01',), plugins=plugins, header_roots=header_roots)
+                self.assert_gap_mentions(report, '--header-root')
+
+    def test_header_root_directory_errors_are_input_gaps(self):
+        dep_dir = self.work / 'deps'
+        dep_dir.mkdir()
+        linked_dir = self.work / 'linked-deps'
+        linked_dir.symlink_to(dep_dir, target_is_directory=True)
+        manifest = self.package()
+        cases = (
+            ('missing-equals', 'demo'),
+            ('empty-package', f'={dep_dir}'),
+            ('empty-directory', 'demo='),
+            ('duplicate-package', None),
+            ('missing-directory', f'demo={self.work / "missing"}'),
+            ('relative-directory', 'demo=../deps'),
+            ('noncanonical-directory', f'demo={self.root}/../scan'),
+            ('symlinked-directory', f'demo={linked_dir}'),
+            ('directory-is-file', f'demo={manifest}'),
+            ('directory-contains-tool', f'demo={CLI.parent}'),
+        )
+        for case, value in cases:
+            with self.subTest(case=case):
+                header_roots = (f'demo={dep_dir}', f'demo={dep_dir}') if value is None else (value,)
+                report = self.invoke(2, checks=('B01',), plugins=(manifest,),
+                                     header_roots=header_roots)
+                self.assertTrue(any(gap['code'] == 'INPUT' for gap in report['gaps']), report)
+                self.assert_gap_mentions(report, '--header-root')
+                if value is not None:
+                    self.assert_gap_mentions(report, value)
+                self.assertEqual(report['findings'], [])
+
+    def test_header_root_binding_errors_are_plugin_gaps(self):
+        dep_dir = self.work / 'deps'
+        dep_dir.mkdir()
+        (dep_dir / self.header.name).write_bytes(self.header.read_bytes())
+        no_contract = self.package(package='uncontracted', check_id='X02', slug='uncontracted',
+                                   contract='none')
+        self.update_manifest(no_contract, contract='none', headers={})
+        cases = (
+            ('generic', (f'generic={dep_dir}',), (), 'generic'),
+            ('no-contract', (f'uncontracted={dep_dir}',), (no_contract,), 'uncontracted'),
+            ('unloaded-package', (f'demo={dep_dir}',), (), 'demo'),
+        )
+        for case, header_roots, plugins, name in cases:
+            with self.subTest(case=case):
+                report = self.invoke(2, checks=('B01',), plugins=plugins,
+                                     header_roots=header_roots)
+                self.assertTrue(any(gap['code'] == 'PLUGIN' for gap in report['gaps']), report)
+                self.assertFalse(any(gap['code'] == 'INPUT' for gap in report['gaps']), report)
+                self.assert_gap_mentions(report, name)
+                self.assertEqual(report['findings'], [])
+
+    def test_header_root_binds_loaded_package_not_selected_check(self):
+        dep_dir = self.work / 'deps'
+        other_dir = self.work / 'deps-other'
+        for directory in (dep_dir, other_dir):
+            directory.mkdir()
+            (directory / self.header.name).write_bytes(self.header.read_bytes())
+        demo = self.package()
+        other = self.package(package='other', check_id='X02', slug='other')
+        report = self.invoke(1, checks=('X01',), plugins=(demo, other),
+                             header_roots=(f'demo={dep_dir}', f'other={other_dir}'))
+        self.assert_demo_finding(report, severity='error', status='violation')
+        roots = {row['package']: row['header_root'] for row in report['packages']}
+        self.assertEqual(roots, {'generic': str(self.root), 'demo': str(dep_dir),
+                                 'other': str(other_dir)}, report)
+
+    def test_header_root_context_attributes_are_read_only(self):
+        dep_dir = self.work / 'deps'
+        dep_dir.mkdir()
+        (dep_dir / self.header.name).write_bytes(self.header.read_bytes())
+        manifest = self.package(body=f'''
+            from pathlib import Path
+            pinned = {{key: value.decode('utf-8') for key, value in ctx.pinned_headers.items()}}
+            read_only = {{}}
+            for name in ('header_root', 'pinned_headers'):
+                try:
+                    setattr(ctx, name, None)
+                except (AttributeError, TypeError):
+                    read_only[name] = True
+            try:
+                ctx.pinned_headers[{self.header.name!r}] = b'forged'
+            except (AttributeError, TypeError):
+                read_only['pinned_headers[]'] = True
+            result.add('sample.cpp', 1, 'sample', '合成诊断', {{
+                'header_root': str(ctx.header_root),
+                'is_path': isinstance(ctx.header_root, Path),
+                'pinned': pinned,
+                'read_only': read_only,
+            }}, status='violation', contract='demo-v1')
+        ''')
+        report = self.invoke(1, checks=('X01',), plugins=(manifest,),
+                             header_roots=(f'demo={dep_dir}',))
+        self.assert_demo_finding(report, severity='error', status='violation', facts=dict(
+            header_root=str(dep_dir), is_path=True, pinned={'api.hpp': '#pragma once\n'},
+            read_only={'header_root': True, 'pinned_headers': True, 'pinned_headers[]': True}))
+        for row in report['packages']:
+            with self.subTest(package=row['package']):
+                self.assertIsInstance(row['header_root'], str, row)
+                self.assertTrue(Path(row['header_root']).is_absolute(), row)
+
+    def test_header_root_does_not_widen_root_local_declarations(self):
+        dep_dir = self.work / 'deps'
+        dep_dir.mkdir()
+        (dep_dir / self.header.name).write_bytes(self.header.read_bytes())
+        local = self.root / 'local.hpp'
+        local.write_text('inline int local_probe() { return 0; }\n', encoding='utf-8')
+        manifest = self.package(
+            prepare_body="ctx.declarations.add('local.hpp')",
+            inspect_body='ctx.state.setdefault("inspected", []).append(path)',
+            body='''
+                result.add('sample.cpp', 1, 'sample', '合成诊断', {
+                    'inspected': sorted(ctx.state.get('inspected', [])),
+                    'local_source': ctx.sources.get('local.hpp'),
+                    'header_root': str(ctx.header_root),
+                }, status='violation', contract='demo-v1')
+            ''')
+        report = self.invoke(1, checks=('X01',), plugins=(manifest,),
+                             header_roots=(f'demo={dep_dir}',))
+        self.assertEqual(report['metrics']['header_ast'], 1, report)
+        self.assert_demo_finding(report, severity='error', status='violation', facts=dict(
+            inspected=['local.hpp', 'sample.cpp'],
+            local_source='inline int local_probe() { return 0; }\n',
+            header_root=str(dep_dir)))
+
+    def test_separated_isystem_flag_reaches_clangd_sanitized(self):
+        dep_dir = self.work / 'deps'
+        dep_dir.mkdir()
+        self.header.rename(dep_dir / self.header.name)
+        for flags in (['-isystem', str(dep_dir)], ['-iquote', str(dep_dir)]):
+            with self.subTest(flags=flags):
+                self.source.write_text(f'#include "{self.header.name}"\n'
+                                       'int sample() { return 0; }\n', encoding='utf-8')
+                self.write_cdb(dict(self.command,
+                                    arguments=[*self.command['arguments'], *flags]))
+                report = self.invoke(0, checks=('B01',))
+                self.assertEqual(report['parsed'], ['sample.cpp'], report)
 
     def test_manifest_fields_are_required_even_when_headers_can_be_empty(self):
         manifest = self.package()
@@ -422,6 +742,108 @@ class PluginCliTest(unittest.TestCase):
             self.assertLessEqual({'processes', 'tu_ast', 'header_ast'}, set(metrics))
             self.assertEqual(metrics['tu_ast'], 1, report)
         self.assertEqual(combined['metrics']['processes'], builtin['metrics']['processes'])
+
+    def test_missing_include_component_before_dotdot_is_not_silenced(self):
+        # A missing directory component before '..' must not be normalized away:
+        # preserving the spelling makes clangd report 'guard.hpp' file not found.
+        guard = self.root / 'deps' / 'guard.hpp'
+        guard.parent.mkdir()
+        guard.write_bytes(b'#pragma once\nconstexpr int guard_value() { return 1; }\n')
+        manifest = self.package(body='''
+            if ctx.ast(result, 'NO_AST'):
+                result.add('sample.cpp', 1, 'sample', '合成诊断',
+                           {'fixture': 'demo'}, contract='demo-v1', status='violation')
+        ''')
+        self.source.write_text('#include "guard.hpp"\n'
+                               'int sample() { return guard_value(); }\n', encoding='utf-8')
+        for flag in ('-I', '-isystem', '-iquote'):
+            for attached in (False, True):
+                for value, expected in (('deps', 1), ('deps/../deps', 1), ('missing/../deps', 2)):
+                    with self.subTest(flag=flag, attached=attached, value=value):
+                        flags = [f'{flag}{value}'] if attached else [flag, value]
+                        self.write_cdb(dict(self.command,
+                                            arguments=[*self.command['arguments'], *flags]))
+                        report = self.invoke(expected, checks=('X01',), plugins=(manifest,))
+                        if expected == 1:
+                            self.assertEqual(report['parsed'], ['sample.cpp'])
+                            self.assertEqual([row['id'] for row in report['findings']], ['X01'])
+                            continue
+                        self.assertEqual(report['parsed'], [])
+                        self.assertEqual(report['findings'], [])
+                        self.assertEqual(report['metrics']['processes'], 1, report['metrics'])
+                        ast_gaps = [gap for gap in report['gaps'] if gap['code'] == 'NO_AST']
+                        self.assertEqual([gap['file'] for gap in ast_gaps], ['sample.cpp'])
+                        reason = ast_gaps[0]['reason']
+                        self.assertIn('guard.hpp', reason)
+                        self.assertIn('not found', reason)
+                        self.assertNotIn('CDB entry', reason)
+                        self.assertNotIn('option', reason)
+
+    def test_dep_root_allows_probing_dependency_headers_and_rejects_escape(self):
+        dep_dir = self.work / 'dep-infra'
+        dep_dir.mkdir()
+        dep_header = dep_dir / 'dep_api.hpp'
+        dep_header.write_text('#pragma once\nstruct DepService { int v; };\n', encoding='utf-8')
+        other_dir = self.work / 'other'
+        other_dir.mkdir()
+        other_header = other_dir / 'outside.hpp'
+        other_header.write_text('#pragma once\nstruct Outside {};\n', encoding='utf-8')
+
+        self.source.write_text('#include "dep_api.hpp"\nint sample() { DepService s{1}; return s.v; }\n',
+                               encoding='utf-8')
+        self.write_cdb(dict(self.command, arguments=[*self.command['arguments'], '-I', str(dep_dir)]))
+
+        manifest = self.package(
+            prepare_body='''
+                if ctx.dep_roots:
+                    ctx.declarations.add(str(ctx.dep_roots[0] / 'dep_api.hpp'))
+            ''',
+            inspect_body='''
+                ctx.state.setdefault('inspected', []).append(path)
+            ''',
+            body='''
+                inspected = ctx.state.get('inspected', [])
+                if any(p.endswith('dep_api.hpp') for p in inspected):
+                    result.add('sample.cpp', 1, 'sample', '合成诊断',
+                               {'inspected': inspected}, contract='demo-v1', status='violation')
+            ''',
+        )
+        report = self.invoke(1, checks=('X01',), plugins=(manifest,), dep_roots=(dep_dir,))
+        self.assertEqual(report['parsed'], ['sample.cpp'])
+        self.assertEqual([row['id'] for row in report['findings']], ['X01'])
+        self.assertEqual(report['metrics']['header_ast'], 1, report['metrics'])
+
+        escape_manifest = self.package(
+            package='escape',
+            check_id='X09',
+            slug='escape',
+            prepare_body=f'''
+                ctx.declarations.add({str(other_header)!r})
+            ''',
+            inspect_body='pass',
+        )
+        escaped = self.invoke(2, checks=('X09',), plugins=(escape_manifest,), dep_roots=(dep_dir,))
+        self.assertTrue(any(gap['code'] == 'PREPARE' and 'outside --dep-root' in gap['reason']
+                            for gap in escaped['gaps']), escaped)
+
+    def test_invalid_dep_root_options_fail_closed(self):
+        manifest = self.package()
+        dep_dir = self.work / 'dep-valid'
+        dep_dir.mkdir()
+        linked = self.work / 'dep-link'
+        linked.symlink_to(dep_dir, target_is_directory=True)
+        for label, bad_roots in (
+            ('relative', ('../dep-valid',)),
+            ('missing', (self.work / 'no-such-dir',)),
+            ('symlink', (linked,)),
+            ('same-as-root', (self.root,)),
+            ('duplicate', (dep_dir, dep_dir)),
+            ('contains-tool', (CLI.parent.parent,)),
+        ):
+            with self.subTest(case=label):
+                report = self.invoke(2, checks=('X01',), plugins=(manifest,), dep_roots=bad_roots)
+                self.assertTrue(any(gap['code'] == 'INPUT' and '--dep-root' in gap['reason']
+                                    for gap in report['gaps']), report)
 
 
 if __name__ == '__main__':
