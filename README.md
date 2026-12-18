@@ -31,7 +31,7 @@ bbt-agent-toolkit/
 | `assurance` | `test-case-design`、[`create-verification-skill`](skills/assurance/create-verification-skill/SKILL.md) |
 | `engineering` | `context-prefix-slimming`、`git-worktree-ops` |
 | `knowledge` | `decision-matrix` |
-| `workflow` | `chinese-documentation`、`harness-neutral-agent-prompts`、`pipeline`、`skill-creator`、`swarm-mode` |
+| `workflow` | `chinese-documentation`、`harness-neutral-agent-prompts`、[`orchestrator-team-loop`](skills/workflow/orchestrator-team-loop/SKILL.md)、`pipeline`、`skill-creator`、`swarm-mode` |
 | `retro` | [`mwc-retro-mode`](skills/retro/mwc-retro-mode/SKILL.md)、`mwc-bad-case`、`mwc-reflect`、`mwc-correct`（域规范见 [skills/retro/README.md](skills/retro/README.md)） |
 | `mwc` | `mwc-bro`、`mwc-chat-end`、`mwc-commonality`、[`mwc-deslop`](skills/mwc/mwc-deslop/SKILL.md)、[`mwc-explore-plan`](skills/mwc/mwc-explore-plan/SKILL.md)、[`mwc-handoff`](skills/mwc/mwc-handoff/SKILL.md)、`mwc-in-your-own-words`、`mwc-loop-design`、`mwc-paradigm-check`、`mwc-prompt-clean`、`mwc-recall`、`mwc-reframe`、`mwc-sharpen`、[`mwc-simplify`](skills/mwc/mwc-simplify/SKILL.md)、`mwc-skeleton`、`mwc-teach`、`mwc-try-unblock`、`mwc-what-happened`、[`mwc-write-plan`](skills/mwc/mwc-write-plan/SKILL.md) |
 
@@ -62,6 +62,7 @@ bbt-agent-toolkit/
 - `mwc-explore-plan`、`mwc-write-plan`：纯提示词配对技能。已完成 `prompt-health --lint-skills`（0 errors）、`--gate --verbose`（两新 skill 0 错误/0 告警/0 未声明引用）与 `check-docs` 链接检查；在独立隔离的子代理上实跑 5 个场景（`tools/check-docs` 标准写 Plan、`mwc-bad-case` 范围约束重构写 Plan、`tools/health-scan` 模糊输入拒出并转 `mwc-explore-plan`、就地修订旧 Plan 并拒改代码、`tools/pipeline` 探索实测），据首轮发现的源码零 warning 空转方案、篇幅过载与假待定项修订 `mwc-write-plan` 后复测 3 个场景全部改善（冲突场景克制停下提问，两份 Plan 篇幅各降 21%–22%、零巨型正则与假待定项）。未验证：跨模型/跨宿主触发稳定性、多轮对话收敛与真实宿主会话现场调用。原始运行数据按仓规不入库。
 - `mwc-handoff`、`mwc-retro-mode`、`create-verification-skill`：纯提示词与参考示范。已完成全仓 `prompt-health --lint-skills`（39 skills, 0 errors）、`--gate --verbose`（三项新增及改动文件 0 错误/0 新增告警/0 未声明引用）、`prompt-health` 单测 6/6、`skills/retro/mwc-bad-case/tests/test_bad_case_db.py` 迁域回归 3/3 与 `check-docs` 链接检查（新增与改动文件 0 断链）；首版另派 3 个独立只读子代理（不读 `tests/scenarios.md`）分别实跑 2 组核心场景（共 6 组：探索后文本胶囊与缺权/脱敏降级、模糊复盘先问澄清与零报错 6 维环境体检、`tools/check-docs` 真实只读盘仓与坏基线停下红线），全部满足判定并据此及独立审查反馈微调了公开 Issue 剥离私有路径、未知现场显式保留、零报错护栏接线独立归类、`full-retro.md` 相对路径、`skills/<domain>/` 路径歧义确认及 CLI Doctor/证据目录分离。未验证：上述修订后的提示词仅完成静态检查与独立只读审查、未重跑子代理行为实测；真实多宿主现场触发与长会话压缩恢复、真实目标仓端到端生成并执行 `verify-<app>` 全链路，以及本机旧软链迁址切换均未实测。原始运行数据按仓规不入库。
 - 无可执行入口的提示词类 skill（`chinese-documentation`、`harness-neutral-agent-prompts`、`mwc-bro`、`mwc-correct`、`mwc-deslop`、`mwc-in-your-own-words`、`mwc-recall`、`mwc-reflect`、`mwc-sharpen`、`mwc-teach`、`mwc-try-unblock`、`mwc-what-happened`、`test-case-design`）：已做 frontmatter 与相对链接检查，提示词效果未在宿主中实测。
+- `orchestrator-team-loop`：仅面向顶层编排者的工作流方法技能（收口原 `agents/workflow.md` 正文为兼容指针）；已完成 `prompt-health --lint-skills`、相对链接检查与独立只读首审及增量复核通过，未在多宿主真实长程与运行时隔离场景下实测。
 - [mm-disclosure 插件](plugins/hermes-agent/mm-disclosure/README.md)：离线单元测试 15 项通过；`hermes plugins doctor --ci` 通过（0.3.0，3 个 hook）。未验证宿主实际加载与新会话首轮注入，未对真实 Hindsight 服务端做端到端测试。
 - [custom-prompt-inject 插件](plugins/hermes-agent/custom-prompt-inject/README.md)：按 JSON 条件把自定义提示词注入 system prompt 或 user context；本地离线测试结果以组件 README 为准，未验证宿主实际加载与 WebUI/CLI/gateway 端到端送达。
 - [omh-dag-boundary 插件](plugins/hermes-agent/omh-dag-boundary/README.md)：离线单元测试 13 项通过。未验证宿主 `pre_tool_call` 改写行为、真实 OMH 派发链路与宿主版本兼容性。
