@@ -49,13 +49,17 @@ python3 -IB tools/lint/bbt_check.py --root "$ROOT" --cdb "$CDB" --check B01 --ch
 }
 ```
 
-头路径相对 `ROOT`。框架包必须指定契约头；不依赖框架的插件可声明 `contract: "none"` 和空 `headers`。核对头文件摘要不代表调用一定解析到该头，插件仍须核对声明来源；证据不足要报缺口。升级或回退时一起固定工具、插件、契约头与选项，不自动降级或跳过包。
+清单中的头路径默认相对 `ROOT`。消费外部依赖时，用可重复的 `--header-root PACKAGE=DIR` 为指定包改用契约头根目录，例如 `--header-root "bbtco=$BBT_COROUTINE_SOURCE_DIR"`（仍须用 `--plugin` 加载相应清单）。`DIR` 必须是已存在的规范绝对目录，不得经过软链或包含工具安装目录。每个包只允许指定一次；未加载的包、无契约或无固定头文件的包不能使用此选项。头文件不存在、经过软链、越界或摘要不匹配时拒绝加载该插件，不回退到 `ROOT`。JSON 的 `packages[].header_root` 记录各包实际使用的目录。
+
+框架包必须指定契约头；不依赖框架的插件可声明 `contract: "none"` 和空 `headers`。`--header-root` 只改变契约头的校验位置，不改变 `ctx.root`、扫描目标或编译数据库的包含路径；编译数据库须已包含实际依赖路径。核对头文件摘要不代表调用一定解析到该头，插件仍须核对声明来源；证据不足要报缺口。升级或回退时一起固定工具、插件、契约头与选项，不自动降级或跳过包。
 
 插件导出与清单一致的 `API`、`VERSION`、`CONTRACT` 和非空 `CHECKS` 列表。用 `from design import Check`，按 `Check('X01', 'demo', 'contract', run, guidance=guide)` 注册；键为 `design.demo`，ID 和短名均为别名，全局不可冲突。`run(ctx, result)` 读取 `ctx.ast(result, 'NO_AST')` 中的相对路径和树；依据 `ctx.lang` 提供消息。缺证据调用 `result.gap('NO_AST', 'file.cc:12: reason')`，自有缺口码在 `Check` 的 `missing_codes` 声明。
 
+`ctx.header_root` 是本包契约头的 `Path`；`ctx.pinned_headers` 是只读映射，键是清单中原样的相对路径字符串，值是通过校验的原始 `bytes`（无固定头时为空）。仍以 `ctx.root` 核对契约头来源的插件，需要改用 `ctx.header_root` 才能识别外部契约头；待查仓库的源码和声明仍以 `ctx.root` 定位。
+
 `result.add(file, line, symbol, message, facts)` 默认为 `candidate`。报告契约错误时再传 `status='violation', contract='具体契约引用'`，`facts` 必须是非空证据字典。此时 `guide(zh)` 必须返回含非空字符串 `title`、`why`、`bad_example`、`caveats` 的字典及非空 `solutions` 列表，每项含非空的 `intent`、`advice`、`example` 字符串。缺契约、证据或修法时保留可输出的诊断并退出 2，提示模式也一样。工具验证结构，插件负责证据真实性。
 
-可在同步、返回 `None` 的 `prepare(ctx)` 中把需要查询的头文件相对路径加入 `ctx.declarations`。只接受根下普通 `.h/.hh/.hpp/.hxx` 文件。要求各主文件具有相同的过滤后 C++ 配置；不一致时报告缺口。每份头文件只探测一次，只向申请包的 `inspect` 提供头 AST 和对应 `ctx.sources` 文本，不计入主文件和 `ctx.ast()`。独立探测不证明实际包含关系或文件内宏条件一致，插件须核验来源。
+可在同步、返回 `None` 的 `prepare(ctx)` 中把需要查询的头文件相对路径加入 `ctx.declarations`。只接受 `ROOT` 下不经过软链的普通 `.h/.hh/.hpp/.hxx` 文件，`--header-root` 不扩大这个范围。要求各主文件具有相同的过滤后 C++ 配置；不一致时报告缺口。每份头文件只探测一次，只向申请包的 `inspect` 提供头 AST 和对应 `ctx.sources` 文本，不计入主文件和 `ctx.ast()`。独立探测不证明实际包含关系或文件内宏条件一致，插件须核验来源。
 
 可选的模块函数 `inspect(ctx, path, tree, lookup)` 在每个成功的主 AST 和申请的头 AST 仍可查询时执行；`lookup(method, position)` 只在该回调内有效，支持 `definition`、`declaration`、`symbolInfo`、`documentSymbol`、`documentLink` 和 `hover`。`inspect` 和 `run` 须同步执行并返回 `None`，不能使用协程或生成器。包内规则共享 `ctx.state` 字典；`ctx.checks` 是本包启用的 ID。将 `ctx.sources`、AST 和查询结果视为只读，不再次启动解析。插件返回的证据须可序列化为 JSON。
 

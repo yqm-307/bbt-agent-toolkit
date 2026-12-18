@@ -98,6 +98,7 @@ IGNORED = re.compile(
 # never forwarded, so a syntax-only run cannot produce file side effects.
 PAIRED_IGNORED = frozenset({'-o', '-MF', '-MT', '-MQ'})
 
+INCLUDE_FLAGS = ('-I', '-isystem', '-iquote')
 SOURCE_LANGUAGES = frozenset({'c', 'c++', 'c-header', 'c++-header'})
 
 
@@ -108,11 +109,16 @@ def rebuild_args(directory, path, args):
     source_count = 0
     args = iter(args)
     for arg in args:
-        if arg in ('-I', '-isystem', '-iquote') or (arg.startswith('-I') and len(arg) > 2):
-            flag, value = (arg, next(args, '')) if arg in ('-I', '-isystem', '-iquote') else ('-I', arg[2:])
+        if arg.startswith(INCLUDE_FLAGS):
+            if arg in INCLUDE_FLAGS:
+                flag, value = arg, next(args, '')
+            else:
+                flag = next(flag for flag in INCLUDE_FLAGS if arg.startswith(flag))
+                value = arg[len(flag):]
             if not value or value.startswith(('-', '@')):
                 raise AstError(f'invalid include directory {arg!r}')
-            safe.extend((flag, str((directory / value).resolve())))
+            # A missing component before '..' must still prevent include lookup.
+            safe.extend((flag, os.path.join(directory, value)))
         elif arg == '-x':
             value = next(args, '')
             if value not in SOURCE_LANGUAGES:
@@ -307,7 +313,8 @@ def analyze(root, cdb, sources, timeout, *, inspect=None, declaration_sources=No
             if args[-2:] != ('-x', 'c++'):
                 skipped[relative] = 'no common C++ configuration for declaration probe'
                 continue
-            header = str(root / relative)
+            header_path = Path(relative) if Path(relative).is_absolute() else (root / relative)
+            header = str(header_path)
             selected[relative] = {'directory': str(root), 'file': header, 'arguments': [*args, header]}
             headers.add(relative)
         sources = sources | declaration_sources
@@ -331,13 +338,13 @@ def analyze(root, cdb, sources, timeout, *, inspect=None, declaration_sources=No
                 clangd.send('initialized', {})
                 # Follow actual include links from the main files before handling
                 # any standalone probes. Never open a shared header twice.
-                pending = {(root / p).as_uri(): p for p in headers}
+                pending = {(Path(p) if Path(p).is_absolute() else (root / p)).as_uri(): p for p in headers}
                 queue = deque(sorted(selected.keys() - headers))
                 while queue or pending:
                     if not queue:
                         queue.append(pending.pop(min(pending)))
                     path = queue.popleft()
-                    uri = (root / path).as_uri()
+                    uri = (Path(path) if Path(path).is_absolute() else (root / path)).as_uri()
                     doc = {'uri': uri}
                     clangd.send('textDocument/didOpen', {'textDocument': dict(doc, languageId='cpp', version=1,
                                                                              text=sources[path])})
