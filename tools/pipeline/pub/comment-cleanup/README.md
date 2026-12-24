@@ -4,13 +4,24 @@
 
 核心目标是减少维护真源。声明处负责公共契约，实现处只保留局部原因和不变量。核心循环保留函数级阶段说明和简短 stage 标记，删除逐行流程旁白。注释无法清楚表达一段责任时，流程生成结构候选，供后续代码重构单独处理。
 
+## 基础信息（供路由预览）
+
+| 项目 | 说明 |
+| --- | --- |
+| 定位 / 适用场景 | 清理 C/C++ 仓库中的冗余/漂移/重复契约注释，并顺带盘点应靠代码结构解决的抽象问题 |
+| 规模与结构 | 8 个推进节点（`inventory → classify → structure-audit → dispatch → fan-out → fan-in → verify → review`）、2 个终态、`max_steps: 96` |
+| 体感耗时 | 重 · 约 15 分钟至 1 小时以上（视 `--scope` 文件规模与并行批次数而定，仅作体感参考） |
+| 读写与停顿边界 | **会修改目标仓库注释**（严禁改代码逻辑与公开 API），启动前**必填 `--scope whole-repo` 或 `--scope files --file ...`**，末段含独立审查 |
+| 推荐执行方式 | 主会话作为编排者推进（节点内自带多批次子代理 `fan-out` / `fan-in` 与独立 `review`） |
+| 最终交付 | 注释瘦身改动、结构重构候选报告 `artifacts/structure-candidates.yaml`、验证记录与独立审查报告 |
+
 ## 范围
 
 启动时必须选择处理规模，并由 `control.py` 写入冻结的 run state：
 
 ```bash
-python3 pipeline/control.py start comment-cleanup "$WHOLE_RUN_ID" --scope whole-repo
-python3 pipeline/control.py start comment-cleanup "$FILES_RUN_ID" --scope files \
+python3 tools/pipeline/control.py start comment-cleanup "$WHOLE_RUN_ID" --scope whole-repo
+python3 tools/pipeline/control.py start comment-cleanup "$FILES_RUN_ID" --scope files \
   --file bbt/coroutine/detail/Processer.cc \
   --file bbt/coroutine/detail/Processer.hpp
 ```
@@ -65,13 +76,13 @@ python3 pipeline/control.py start comment-cleanup "$FILES_RUN_ID" --scope files 
 从工具箱根目录运行：
 
 ```bash
-python3 pipeline/control.py validate pipeline/pub/comment-cleanup/pipeline.yaml
+python3 tools/pipeline/control.py validate tools/pipeline/pub/comment-cleanup/pipeline.yaml
 RUN_ID="comment-$(date -u +%Y%m%d%H%M%S)"
-python3 pipeline/control.py start comment-cleanup "$RUN_ID" --scope whole-repo
-python3 pipeline/control.py status comment-cleanup "$RUN_ID"
+python3 tools/pipeline/control.py start comment-cleanup "$RUN_ID" --scope whole-repo
+python3 tools/pipeline/control.py status comment-cleanup "$RUN_ID"
 ```
 
-运行状态只通过 `pipeline/control.py` 管理。主会话是编排者，负责按冻结范围切批次、fan-out 派发、等待子代理、fan-in 汇总并推进 pipeline。子代理各自只写一个批次，不能共享写入文件。实际注释修改、验证和审查由流程执行者按目标仓库授权完成。流程不会因为发现结构候选就自动移动对象、修改 include 或改变公共 API。
+运行状态只通过 `tools/pipeline/control.py` 管理。主会话是编排者，负责按冻结范围切批次、fan-out 派发、等待子代理、fan-in 汇总并推进 pipeline。子代理各自只写一个批次，不能共享写入文件。实际注释修改、验证和审查由流程执行者按目标仓库授权完成。流程不会因为发现结构候选就自动移动对象、修改 include 或改变公共 API。
 
 ## 验收重点
 
