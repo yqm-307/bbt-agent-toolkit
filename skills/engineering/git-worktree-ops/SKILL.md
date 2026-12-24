@@ -145,8 +145,8 @@ git ls-files internal/static/dist/        # placeholder 仍被跟踪
 当用户问“有没有进行中的任务”或仓库存在多个 worktree 时，不能只看主工作树的 `git status`，也不能把 `prunable` 当作“可安全删除”或“已完成”的结论。采用只读盘点：
 
 ```bash
-# 主仓：当前残留与所有 linked worktree
- git status --short --branch
+# 主仓：一次取回分支、HEAD 与文件状态（有跟踪分支时含 upstream 与 ahead/behind），再列 linked worktree
+ git status --porcelain=v2 --branch
  git worktree list
 
 # 对每个非主 worktree（包括 prunable）分别检查
@@ -176,7 +176,7 @@ git ls-files internal/static/dist/        # placeholder 仍被跟踪
 用户要求“整理并归档本地未 commit 变更”时，不要把全部变更粗暴塞入一个提交，也不要将暂存、提交和推送混为一件事。
 
 1. **定位仓库。** 先用显式仓库路径执行 `git -C <repo> status`；若当前 shell 的 cwd/环境异常，不能据此断言“不是 git 仓库”。
-2. **完整盘点。** 并行读取 `git status`、`git diff --stat`、`git diff --cached --stat`、`git status --porcelain --untracked-files=all` 与 `git log --oneline @{upstream}..HEAD`。分别报告：未暂存、已暂存、未跟踪、以及既有本地未推送提交。
+2. **完整盘点。** 并行读取 `git status --porcelain=v2 --branch --untracked-files=all`、`git diff --stat`、`git diff --cached --stat` 与 `git log --oneline @{upstream}..HEAD`。分别报告：未暂存、已暂存、未跟踪、以及既有本地未推送提交。
 3. **按原子主题分组。** 将文档、迁移/配置、独立功能、生成物或运行态残留分开；每组提交须可独立理解和回滚。先逐个 `git add <精确文件列表>`，每组都用 `git diff --cached --stat` 回读范围。
 4. **运行态与敏感产物。** 对未跟踪目录先看文件名和最小必要内容，识别端口、PID、日志、会话 token、URL key 等。此类运行态产物不得提交；在根 `.gitignore` 添加稳定的目录规则。用 `git check-ignore -v <实际文件>` 和 `git status --short` 验证规则确实生效，且不误伤已跟踪文件。
 5. **验证和独立审查。** 运行仓库规定的 lint/test 与 `git diff --cached --check`；仓库要求独立审查时，在提交前由未参与实现的人审查暂存 diff 的分组、跨文件迁移引用、敏感信息及功能代码。主执行者自检不替代独立审查。
