@@ -16,6 +16,8 @@
 
 文件以读者可以定位的职责组织：队列的内部值类型可跟队列放一起；独立演进的编码器和共享协议定义不塞进队列文件。无状态字节序操作可聚为具名模块，不设包罗万象的 `Utils`。文件长度和成员数量只提示检查；锁、发布及回收责任见 [所有权与并发](ownership-and-concurrency.md#ownership)。
 
+**新项目先保持主流程直接可读。** 从少量内聚模块起步，只在状态归属、外部资源或独立变化确有边界时拆分。命令行、界面等可选入口依赖核心，核心不回头依赖入口。只有一条实际流程时，让入口读得出步骤顺序，直接调用已知实现；当前没有替换需求，不靠通用运行器或一串钩子串流程。已有项目的小改动沿用现行边界，不借此重排目录。
+
 <a id="single-implementation"></a>
 ## 一处权威决定，同语义单实现
 
@@ -45,6 +47,8 @@
 
 把外部名称映射为内部种类与查找内部处理器区分开；[失败分类](taste/04-failure-and-errors.md#admission) 说明未知外部事件与缺注册的不同后果。
 
+分支只决定同一动作的参数时，分支内决定参数，汇合后执行一次动作。例如各分支只决定通知级别，就在公共出口发送；如果分支的错误传播、副作用或时序不同，保留分支。静态表另见[双向转换对照](examples.md#相似不是同一规则)。
+
 <a id="minimal-change"></a>
 ## 最小变更与克制建设
 
@@ -52,6 +56,10 @@
 
 固定容量、单实现、串行方案在满足当前契约时就够；说清上限、达到上限时的失败和何时升级。需要优化先找真实负载或正确性缺口，不因无锁或模板听起来快就换机制。可以用类型消除非法状态；约束已稳定、反复被破坏且机器能可靠判定时，再选项目允许的自动检查。「部分写入后超时，剩余字节不会再发」不能只断言超时：先造成部分写出，再恢复发送条件观察剩余字节。没有这种执行证据，不把退出码写成契约成立。
 
+已证实的热点先消除循环内的重复查询、计算和分配。只有能证明循环外移不改变求值、失败或副作用的时机，才把工作移出循环；原地覆写缓冲区前，要保证之前借出的视图已经失效，没有读者依赖旧内容。保不住这些条件就不为少一次分配改语义。
+
 ## 出处与核验
+
+新项目的直接主流程、同一动作的出口和热点减法参考 [NVlabs `nano-coding`](https://github.com/NVlabs/nanolize/blob/1eabee609a29f047d9212e2050ff4a72708984c3/nano-skill/SKILL.md)；不采用其文件、行数、调用者数量或测试次数的阈值。
 
 以下为既有核验记录，未重新联网或运行旧示例：Parnas [按设计决定切模块](https://wstomv.win.tue.nl/edu/2ip30/references/criteria_for_modularization.pdf)；Brooks [本质与偶发困难](https://cse.msu.edu/~cse814/Readings/no-silver-bullet.pdf)；Ousterhout 与 Martin [复杂度与深模块之争](https://raw.githubusercontent.com/johnousterhout/aposd-vs-clean-code/main/README.md)；Hunt 与 Thomas [DRY 是知识的单一权威表示](https://www.artima.com/intv/dry.html) 及 [20 周年版摘录](https://media.pragprog.com/titles/tpp20/dry.pdf)；Metz [撤回错误抽象](https://sandimetz.com/blog/2016/1/20/the-wrong-abstraction)；Weirich 的弱化耦合主张经 [Brown 转述](https://practicingruby.com/articles/connascence)，另见 [耦合放近](https://connascence.io/)；Bernhardt [决策核心与读写外壳](https://www.rubyevents.org/talks/boundaries)（转录）；Chesterton [拆围栏前先理解用途](https://thedomesticempress.com/wp-content/uploads/2022/07/Drift-From-Domesticity-the-Thing.pdf)（转录）。克制建设保留 [Ponytail 来源许可](ponytail-license.txt)。未核整本《A Philosophy of Software Design》及 DRY 不同版次比较；未取得 Page-Jones 原文，耦合分类按转述。
