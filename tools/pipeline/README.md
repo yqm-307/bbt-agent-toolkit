@@ -24,6 +24,7 @@ Pipeline 是可持久化的流程图：**YAML 定义节点与连线，`control.p
 
 - [每日巡检](pub/health-scan/README.md)：由执行者逐步调用 Health Scan，区分报告完整性和投递结果。
 - [提示词规则准入](pub/prompt-admission/README.md)：对单条候选做筛查、人审、观察和人工批准；只记录是否获准，不启用规则。
+- [回归任务梳理](pub/resume/README.md)：跨任务板与 `mwc-recall` 回忆渠道做只读全景分诊，对话给大白话概要与 2–5 项立即可做清单，详细台账落盘为可点开报告。
 
 ## YAML v1
 
