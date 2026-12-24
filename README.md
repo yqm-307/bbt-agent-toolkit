@@ -51,7 +51,7 @@ bbt-agent-toolkit/
 - [Pipeline](tools/pipeline/README.md)：用 YAML 描述可回环的流程，用脚本推进，运行状态与事件存 SQLite、读时派生；提示词规则准入是其中一条流程，`tools/pipeline/viewer.html` 提供历史查看与只读回放。agent 操作入口见 [pipeline](skills/workflow/pipeline/SKILL.md)。
 - [Health Scan](tools/health-scan/README.md)：用独立 SQLite 台账核实重复问题和修复回归，按独立事件与规则版本重查旧结论。
 - [Markdown 文档检查](tools/check-docs/README.md) 可独立检查相对链接，项目按需传入文档命名和 README 行数规则。
-- [Nanolize 精简候选](tools/nanolize/README.md)：复用上游生成候选，或对手工重构执行改前基线与改后核验；验证范围见组件说明。
+- [Nanolize 精简候选](tools/nanolize/README.md)：用 `mwc-simplify` 分析结构；获授权后，默认用 AGY、可降级到 Hermes 生成并核验单文件候选。也可仅对手工重构冻结并对照行为。
 - `mwc-chat-end`：`scripts/session_archive.py self-test` 实跑通过（Python 3.14.9）；WebApp 侧 `check` 在真实会话上运行，`hermes sessions archive` 的 `--include-open` 归档在一次性会话上实测并读回，当前会话做过归档→读回→恢复往返；压缩轮换后的回退路径与 WebUI 分支只有自检覆盖，真实 WebUI `check` / `archive` 未运行。
 - `mwc-bad-case`：`tests/test_bad_case_db.py` 实跑通过（3 项）；覆盖 SQLite 记录、查询、更新事件、软删除、恢复、过滤（含列表默认只显示待处理/处理中）和非法输入。未在真实 Hermes session 上验证压缩历史恢复、跨宿主触发或可视化前端。
 - `mwc-loop-design`：`tests/test_check_loop.py` 在仓库内及独立目录实跑通过（各 11 项）；检查不可执行的 Loop DSL 语法、节点/边引用、可达性、并发 join 和每个环的退出/阻塞条件，覆盖空输入拒绝及局部子环漏检回归。未验证真实 DAG/OMH 适配器、模型生成质量与多宿主触发。
