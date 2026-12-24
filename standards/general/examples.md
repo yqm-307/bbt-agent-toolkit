@@ -123,6 +123,24 @@ login_attempt_limit ← 3
 **契约与核对：** 发货批量和登录尝试上限独立变化；只把发货批量改成 `5`，登录上限仍应为 `3`。
 **边界：** 若两处真的共享同一个不变量，应统一维护。不为了套 DRY 合并相似语法，也不反向允许复制同一规则。
 
+### 双向转换：合并对应关系，保留两个入口
+
+**反例：** 模式转名称用 `switch` 写一遍，名称转模式又用一串 `if` 写一遍。新增模式时要同步两处；漏一处也能编译，结果可能是能输出却读不回来。
+
+**正例：** 把固定对应关系放进同一张表。两个入口分别按自己的方向查找，未命中时仍各自沿用原有失败行为。
+
+```text
+load_modes ← [(Auto, "auto"), (DirectIo, "dio"), …]
+ModeName(mode) ← 在 load_modes 中按模式查找名称
+ParseMode(name) ← 在 load_modes 中按名称查找模式
+```
+
+**契约与核对：** 分别检查 `ModeName(DirectIo)` 输出 `"dio"`、`ParseMode("dio")` 返回 `DirectIo`、未知名称仍按原契约失败。不能只测往返：双向同时把 `"dio"` 改成 `"direct_io"`，往返仍能通过，旧调用方却会出错。
+
+**边界：** 如果兼容规则允许读入旧别名、但只输出标准名称，只在解析入口承接旧别名，不为共享表抹平这个差异。
+
+案例出处：`llama.cpp` [原版](https://github.com/ggml-org/llama.cpp/blob/115deee8ecfbbacb1ab8a6137b62aac1f2f0724d/src/llama.cpp#L50-L76)与 [Nanolize 重写版](https://github.com/nanolize/llama.cpp-nano/blob/4e53c4c3/src/llama.cpp#L35-L63)；以上伪代码仅示意改法。
+
 ## 保持原样也是有效结论
 
 已有的直接循环、短函数、必要的输出参数或明确布尔属性，不因 Clean Code 而必须改变。审查只指出具体理解障碍；没有问题就保留，不为删一条注释造 helper，不为避免分支建继承树。
