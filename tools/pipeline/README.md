@@ -10,7 +10,7 @@ Pipeline 是可持久化的流程图：**YAML 定义节点与连线，`control.p
 
 | 路径（相对 `tools/pipeline/`） | 放什么 |
 | --- | --- |
-| `pub/<name>/pipeline.yaml` | 可公开的流程定义。同目录的 `README.md` 可补充该流程的产出格式。 |
+| `pub/<name>/pipeline.yaml` | 可公开的流程定义。同目录的 `README.md` 补充该流程的产出格式，并建议在开头给出「基础信息」（适用场景、体感耗时、读写边界、推荐执行方式与最终交付）供 `pipeline` skill 路由预览。 |
 | `pub/<name>/data/` | 可提交的公开样例、测试资料或经人工确认可公开的交付件。 |
 | `pri/<name>/pipeline.yaml` | 可选的私有流程定义。同名定义只能在 `pub`、`pri` 中择一；不会自动覆盖。 |
 | `pri/<name>/data/` | 跨次复用的本地输入和数据。 |
@@ -24,6 +24,8 @@ Pipeline 是可持久化的流程图：**YAML 定义节点与连线，`control.p
 
 - [每日巡检](pub/health-scan/README.md)：由执行者逐步调用 Health Scan，区分报告完整性和投递结果。
 - [提示词规则准入](pub/prompt-admission/README.md)：对单条候选做筛查、人审、观察和人工批准；只记录是否获准，不启用规则。
+- [C++ 注释瘦身与结构审计](pub/comment-cleanup/README.md)：按冻结范围清理 C/C++ 注释冗余与重复契约，产出结构重构候选与独立审查报告。
+- [回归任务梳理](pub/resume/README.md)：跨任务板与 `mwc-recall` 回忆渠道做只读全景分诊，对话给大白话概要与 2–5 项立即可做清单，详细台账落盘为可点开报告。
 
 ## YAML v1
 
