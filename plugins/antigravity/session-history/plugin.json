@@ -1,0 +1,12 @@
+{
+  "name": "session-history",
+  "displayName": "Session History Recall",
+  "description": "Read-only session history search and inspection across Antigravity conversations and locally configured Hermes profiles.",
+  "version": "0.1.0",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "查一下我最近 7 天在 Antigravity 和 Hermes 里聊过哪些会话",
+    "在历史会话里搜一下之前讨论过的架构决定或踩坑记录",
+    "查看当前已配置的历史会话来源和 Hermes profile 状态"
+  ]
+}

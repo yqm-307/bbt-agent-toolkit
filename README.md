@@ -68,6 +68,7 @@ bbt-agent-toolkit/
 - [custom-prompt-inject 插件](plugins/hermes-agent/custom-prompt-inject/README.md)：按 JSON 条件把自定义提示词注入 system prompt 或 user context；本地离线测试结果以组件 README 为准，未验证宿主实际加载与 WebUI/CLI/gateway 端到端送达。
 - [omh-dag-boundary 插件](plugins/hermes-agent/omh-dag-boundary/README.md)：离线单元测试 13 项通过。未验证宿主 `pre_tool_call` 改写行为、真实 OMH 派发链路与宿主版本兼容性。
 - [pipeline 插件](plugins/hermes-agent/pipeline/README.md)：`pipeline` 工具、只记录的观测 hook 与 WebApp 只读看板；离线测试 66 项通过，已在一台 WSL 上的真实 Hermes 启用并记下 hook 事件。未验证看板在 WebApp 中的实际渲染与子代理派发的真实生命周期。
+- [session-history 插件](plugins/antigravity/session-history/README.md)：Antigravity 只读跨宿主历史会话查询插件（零外部依赖 Python Stdio MCP Server + 配套 Skill + 终端 CLI），支持 Antigravity 对话库/transcript 与本地显式配置的 Hermes profile `state.db`；离线单元与安全反例测试 15 项通过（Python 3.14.4，含 Python 3.10 AST 校验）、`agy plugin validate --strict` 零错误零告警通过，已在本机真实 AGY 与 Hermes WAL 数据库上完成只读烟测。未验证 macOS/Windows 原生环境、Python 3.10–3.13 实跑、无 FTS5 编译环境与无 FTS 旧版 Hermes 大库。
 - 工具验证入口见 [prompt-health](tools/prompt-health/README.md)。
 - [agents](agents/README.md)：architect、engineer、qa、reviewer 四个协作身份及其与 DAG 节点的对应；各身份目录自包含（只引用本目录 references/、resources/），只放角色方法；只做了 frontmatter、链接闭环与个人路径检索，身份在宿主中的实际行为未实测。
 - [standards](standards/README.md)：通用原则、代码品位、命名、所有权与并发、文档，及 C++/Python/Go 的写法与格式；`standards/cpp/examples/check_examples.py` 实跑通过（3 个 C++17 示例，退出码 0）；其余为文档，只做了相对链接与项目专名检索。

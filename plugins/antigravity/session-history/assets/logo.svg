@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
+  <defs>
+    <linearGradient id="sh-grad" x1="18" y1="18" x2="110" y2="110" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#14B8A6"/>
+    </linearGradient>
+  </defs>
+  <!-- History arc with arrow (10%+ outer margin kept clear) -->
+  <path d="M26 58 A36 36 0 1 1 58 98" stroke="url(#sh-grad)" stroke-width="9" stroke-linecap="round"/>
+  <path d="M18 46 L26 60 L40 52" stroke="url(#sh-grad)" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Clock hands inside history ring -->
+  <path d="M60 40 V60 L73 67" stroke="#6366F1" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Magnifying glass badge at bottom-right -->
+  <circle cx="88" cy="88" r="15" fill="#0F172A" fill-opacity="0.12" stroke="#14B8A6" stroke-width="7"/>
+  <line x1="99" y1="99" x2="110" y2="110" stroke="#14B8A6" stroke-width="8" stroke-linecap="round"/>
+</svg>
