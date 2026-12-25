@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "history": {
+      "command": "python3",
+      "args": [
+        "-I",
+        "-B",
+        "-c",
+        "import os, runpy, sys; r = os.environ.get('PLUGIN_ROOT', '').strip(); sys.exit('PLUGIN_ROOT is required') if not r else runpy.run_path(os.path.join(r, 'scripts', 'mcp_server.py'), run_name='__main__')"
+      ],
+      "env": {
+        "PYTHONUTF8": "1"
+      }
+    }
+  }
+}

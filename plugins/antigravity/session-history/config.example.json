@@ -1,0 +1,20 @@
+{
+  "agy": {
+    "enabled": true,
+    "app_data_dir": "~/.gemini/antigravity",
+    "exclude_subagents_by_default": true,
+    "include_archived_by_default": false
+  },
+  "hermes": {
+    "root_dir": "~/.hermes",
+    "profiles": [
+      {
+        "name": "example-profile",
+        "home": "~/.hermes/profiles/example-profile",
+        "enabled": true
+      }
+    ],
+    "hidden_sources": ["kanban", "subagent", "tool"],
+    "include_archived_by_default": false
+  }
+}
