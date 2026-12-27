@@ -72,6 +72,10 @@ HERMES_HOME=<target-profile-home> sh plugins/hermes-agent/custom-prompt-inject/l
 
 宿主自己的 `agent.execution_guidance` 与 `agent.tool_use_enforcement` 属于另一套内建提示词，不由本插件移除或接管。
 
+### 可选：验证 Gemini 委派
+
+只有使用[协作职责](prompts/collab/default.md)中的 Gemini 路径才需要 [acpx](https://github.com/openclaw/acpx) 和 [Antigravity CLI](https://antigravity.google/docs/ide/extensions/acp)（WSL 实测分别为 0.25.0 和 1.6.4）。插件不安装或启动它们。在派发环境用 `agy login --status` 确认 CLI 已登录；获准调用后，在空目录运行 `acpx --agent "agy acp" --deny-all --no-fs --no-terminal --timeout 50 exec "Do not use tools. Reply only OK."`，确认收到 `OK` 且退出码为 0。这只验证单轮对话，不验证工具权限。
+
 ## 边界
 
 这是提示词注入层，不拦截工具调用；只读取历史中用于验证自身注入的宿主追加区，不读取或外传用户正文；异常时 fail-open。
