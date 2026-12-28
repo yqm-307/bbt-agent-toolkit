@@ -258,6 +258,15 @@
         "system_prompt",
         "user_context"
       ]
+    },
+    {
+      "id": "compound-engineering-default",
+      "slot": "compound-engineering",
+      "prompt": "prompts/compound-engineering/default.md",
+      "inject_into": [
+        "system_prompt",
+        "user_context"
+      ]
     }
   ]
 }
