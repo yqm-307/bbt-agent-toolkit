@@ -74,6 +74,7 @@ bbt-agent-toolkit/
 - [standards](standards/README.md)：通用原则、代码品位、命名、所有权与并发、文档，及 C++/Python/Go 的写法与格式；`standards/cpp/examples/check_examples.py` 实跑通过（3 个 C++17 示例，退出码 0）；其余为文档，只做了相对链接与项目专名检索。
 - [dag-scope-audit 工具](tools/dag-scope-audit/README.md)：离线单元测试 23 项通过；`--help` 正常退出，`--db` 指向不存在的文件时报错并退出 2。未在真实会话库或真实 OMH 运行记录上执行；未在 macOS、Windows 或 Python 3.10–3.13 上实测。
 - [dag-subagent-scope-control.md](docs/knowledge/dag-subagent-scope-control.md)（知识文档）：文内相对链接、仓库路径与引用的测试数（插件 13 项、工具 23 项）已核对；文档只描述通用方法与限制，不含本机运行样本。
+- [长期工程意识：让下一次改动更容易](docs/knowledge/compound-engineering.md)：用代码、Skill 和提示词的例子说明何时复用、预防复发、沉淀经验或停止投入。
 
 ## 使用与贡献
 
