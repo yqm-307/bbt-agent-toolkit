@@ -28,7 +28,7 @@ bbt-agent-toolkit/
 | 能力域 | Skill |
 |---|---|
 | `coding-style` | `clean-code`、`coding-format`、`coding-documentation` |
-| `assurance` | `test-case-design`、[`create-verification-skill`](skills/assurance/create-verification-skill/SKILL.md) |
+| `assurance` | [`qa-mode`](skills/assurance/qa-mode/SKILL.md)、`test-case-design`、[`create-verification-skill`](skills/assurance/create-verification-skill/SKILL.md) |
 | `engineering` | `context-prefix-slimming`、`git-worktree-ops` |
 | `knowledge` | `decision-matrix` |
 | `workflow` | `chinese-documentation`、`harness-neutral-agent-prompts`、[`orchestrator-team-loop`](skills/workflow/orchestrator-team-loop/SKILL.md)、`pipeline`、`skill-creator`、`swarm-mode` |
@@ -62,7 +62,7 @@ bbt-agent-toolkit/
 - `mwc-skeleton`：纯提示词。评测方式同 `mwc-commonality`：gpt-6.2-sol 跑 [tests/scenarios.md](skills/mwc/mwc-skeleton/tests/scenarios.md) 全部 6 个场景，deepseek-flash 跑场景 1，gpt-6.2-astra 逐条打分。首轮 gpt-6.2-sol 13 条过 12 条：拍板写回骨架后没有接着推进；deepseek-flash 8 条全过，但把整条回复照抄进了模板外层的代码块。据此删掉模板外层代码块，拍板后接着展开下一个空位，每轮展开的空位从 1–3 个改为 1–2 个。重跑场景 1、4 判定条目全过：场景 1 回复从 3,087 字降到 2,058 字；场景 4 只在骨架对应空位下加了一行决定注释，别处未动。与不加载 skill 的同模型回复盲对比（jev，场景 1）：「让人清楚要决定什么」0.99、「抓准共同点」0.85、「好读」0.69，「整体更有用」0.27。未在宿主真实会话中触发。原始运行数据按仓规不入库。
 - `mwc-explore-plan`、`mwc-write-plan`：纯提示词配对技能。已完成 `prompt-health --lint-skills`（0 errors）、`--gate --verbose`（两新 skill 0 错误/0 告警/0 未声明引用）与 `check-docs` 链接检查；在独立隔离的子代理上实跑 5 个场景（`tools/check-docs` 标准写 Plan、`mwc-bad-case` 范围约束重构写 Plan、`tools/health-scan` 模糊输入拒出并转 `mwc-explore-plan`、就地修订旧 Plan 并拒改代码、`tools/pipeline` 探索实测），据首轮发现的源码零 warning 空转方案、篇幅过载与假待定项修订 `mwc-write-plan` 后复测 3 个场景全部改善（冲突场景克制停下提问，两份 Plan 篇幅各降 21%–22%、零巨型正则与假待定项）。未验证：跨模型/跨宿主触发稳定性、多轮对话收敛与真实宿主会话现场调用。原始运行数据按仓规不入库。
 - `mwc-handoff`、`mwc-retro-mode`、`create-verification-skill`：纯提示词与参考示范。已完成全仓 `prompt-health --lint-skills`（39 skills, 0 errors）、`--gate --verbose`（三项新增及改动文件 0 错误/0 新增告警/0 未声明引用）、`prompt-health` 单测 6/6、`skills/retro/mwc-bad-case/tests/test_bad_case_db.py` 迁域回归 3/3 与 `check-docs` 链接检查（新增与改动文件 0 断链）；首版另派 3 个独立只读子代理（不读 `tests/scenarios.md`）分别实跑 2 组核心场景（共 6 组：探索后文本胶囊与缺权/脱敏降级、模糊复盘先问澄清与零报错 6 维环境体检、`tools/check-docs` 真实只读盘仓与坏基线停下红线），全部满足判定并据此及独立审查反馈微调了公开 Issue 剥离私有路径、未知现场显式保留、零报错护栏接线独立归类、`full-retro.md` 相对路径、`skills/<domain>/` 路径歧义确认及 CLI Doctor/证据目录分离。未验证：上述修订后的提示词仅完成静态检查与独立只读审查、未重跑子代理行为实测；真实多宿主现场触发与长会话压缩恢复、真实目标仓端到端生成并执行 `verify-<app>` 全链路，以及本机旧软链迁址切换均未实测。原始运行数据按仓规不入库。
-- 无可执行入口的提示词类 skill（`chinese-documentation`、`harness-neutral-agent-prompts`、`mwc-bro`、`mwc-correct`、`mwc-deslop`、`mwc-in-your-own-words`、`mwc-recall`、`mwc-reflect`、`mwc-sharpen`、`mwc-teach`、`mwc-try-unblock`、`mwc-what-happened`、`test-case-design`）：已做 frontmatter 与相对链接检查，提示词效果未在宿主中实测。
+- 无可执行入口的提示词类 skill（`chinese-documentation`、`harness-neutral-agent-prompts`、`mwc-bro`、`mwc-correct`、`mwc-deslop`、`mwc-in-your-own-words`、`mwc-recall`、`mwc-reflect`、`mwc-sharpen`、`mwc-teach`、`mwc-try-unblock`、`mwc-what-happened`、`qa-mode`、`test-case-design`）：已做 frontmatter 与相对链接检查，提示词效果未在宿主中实测。
 - `orchestrator-team-loop`：仅面向顶层编排者的工作流方法技能（收口原 `agents/workflow.md` 正文为兼容指针）；已完成 `prompt-health --lint-skills`、相对链接检查与独立只读首审及增量复核通过，未在多宿主真实长程与运行时隔离场景下实测。
 - [mm-disclosure 插件](plugins/hermes-agent/mm-disclosure/README.md)：离线单元测试 15 项通过；`hermes plugins doctor --ci` 通过（0.3.0，3 个 hook）。未验证宿主实际加载与新会话首轮注入，未对真实 Hindsight 服务端做端到端测试。
 - [custom-prompt-inject 插件](plugins/hermes-agent/custom-prompt-inject/README.md)：按 JSON 条件把自定义提示词注入 system prompt 或 user context；本地离线测试结果以组件 README 为准，未验证宿主实际加载与 WebUI/CLI/gateway 端到端送达。
