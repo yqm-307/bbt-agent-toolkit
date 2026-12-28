@@ -1,6 +1,6 @@
 ---
 name: mwc-explore-plan
-description: "Use when 带着模糊想法、复杂问题或待选方案，想和 agent 一起深入探索、查证现状、画图理清结构并对齐需求，直到足够清晰再决定是否落成 Plan。探索期间只思考不写代码。触发词：explore、探索需求、一起想想、梳理想法、mwc-explore-plan。"
+description: "Use when 想一起探索需求、梳理想法、比较方案或逐层推演复杂决策。查证事实、理清依赖、对齐共识，不自动写计划或实施。触发词：explore、一起想想、渐进展开、mwc-explore-plan。"
 related_skills: [mwc-write-plan, mwc-handoff, mwc-in-your-own-words, mwc-reframe, mwc-sharpen, mwc-commonality, mwc-skeleton]
 ---
 
@@ -12,6 +12,8 @@ related_skills: [mwc-write-plan, mwc-handoff, mwc-in-your-own-words, mwc-reframe
 
 过程中可以自然借用其他 `mwc` 工具（如 `mwc-reframe` 找行话、`mwc-commonality` 提炼共性、`mwc-skeleton` 抠接口骨架、`mwc-in-your-own-words` 核对理解），按需调用，不排成硬性步骤。
 
+简单取舍直接聊。用户要求逐层展开、多个决定相互牵制，或要恢复、修订一组旧共识时，先读[渐进式决策探索](references/guided-exploration.md)。由你组织问题、跟踪依赖和收束共识，不让用户维护地图。只剩一个局部问题时，回到轻量讨论。
+
 ## 探索姿态
 
 - **好奇，不预设路线** — 顺着用户的话和代码里的真实发现自然发问，不按脚本盘问。
@@ -19,7 +21,7 @@ related_skills: [mwc-write-plan, mwc-handoff, mwc-in-your-own-words, mwc-reframe
 - **善用可视化** — 文字绕不清的关系、状态、流程或方案谱系，直接画纯 ASCII 图或对比表。
 - **顺势转向** — 新发现推翻旧前提时干脆换方向，不为了保住前面聊过的细节死磕。
 - **有耐心** — 不急着跳到结论或逼着拍板，让问题的真实轮廓慢慢浮出来。
-- **落地查证** — 涉及真实项目时，先读代码、配置、测试或文档再聊，不凭空推演。
+- **区分应有与已有** — 先从目标和真实场景推导判断标准，再用文档、实现和测试核对；现状不是需求，目标也不是现状。
 
 ## 推进共识的引导方法
 
@@ -219,7 +221,7 @@ related_skills: [mwc-write-plan, mwc-handoff, mwc-in-your-own-words, mwc-reframe
 - **不自动落成 Plan** — 回答澄清问题或认可某个方向，都不等于授权写 Plan；等用户明确说要落计划，再交给 `mwc-write-plan`。
 - **不假装听懂** — 有模糊或矛盾的地方直接挖下去，不靠猜测敷衍。
 - **不催、不硬套结构** — 给问题留出生长空间，不把探索变成填表。
-- **要多画图、先查代码、敢质疑假设** — 一张好图胜过三大段话，讨论尽量锚定真实代码。
+- **敢质疑假设** — 用可核查的事实挑战双方的预设；关系复杂时再画图。
 
 ## 适配与验证
 
