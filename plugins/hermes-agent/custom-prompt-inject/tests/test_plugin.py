@@ -160,6 +160,14 @@ class TestPlugin(unittest.TestCase):
         self.assertLessEqual(len(FAMILY), P.MAX_CHARS)
         self.assertLessEqual(len(self.section(SOL)), P.MAX_CHARS)
 
+    def test_collab_prompt_stays_within_budget_and_intact_across_models(self):
+        collab = P._read("prompts/collab/default.md")
+        self.assertTrue(collab)
+        self.assertLessEqual(len(collab), 385)
+        for model in (SOL, "gpt-6.2-astra", "gpt-6.3-astra", CLAUDE, SWE):
+            for platform in ("webui", "subagent"):
+                self.assertIn(collab, self.section(model, platform=platform))
+
     def test_user_context_length_is_bounded_for_long_and_multiple_rules(self):
         rules = [
             {"id": "long-a", "prompt": "a.md", "inject_into": ["user_context"], "when": {}},
